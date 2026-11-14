@@ -16,6 +16,7 @@ exclude = [
     "assets/*",
     "vendor_reference/*",
     "explanations/*",
+    "examples/plots/*",
     "*.djvu",
     "*.pdf",
 ]
