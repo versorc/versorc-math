@@ -1,0 +1,62 @@
+#version 450
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint iters;
+} pc;
+
+layout(std430, binding = 0) readonly buffer A_Payload { uint a_pay[]; };
+layout(std430, binding = 1) readonly buffer B_Payload { uint b_pay[]; };
+layout(std430, binding = 2) writeonly buffer C_Payload { uint c_pay[]; };
+
+// Packed per-element metadata: [scale:16 | blade:8 | flags:8] -> 8 B/elem total with payload
+layout(std430, binding = 3) readonly buffer A_Meta { uint a_meta[]; };
+layout(std430, binding = 4) readonly buffer B_Meta { uint b_meta[]; };
+layout(std430, binding = 5) writeonly buffer C_Meta { uint c_meta[]; };
+
+uint blade_mul_euclid(uint a, uint b) {
+    uint ma = a & 0x0Fu;
+    uint mb = b & 0x0Fu;
+    uint res = ma ^ mb;
+
+    uint swaps = bitCount((ma >> 1u) & mb)
+               + bitCount((ma >> 2u) & mb)
+               + bitCount((ma >> 3u) & mb);
+
+    uint sign = (a ^ b ^ ((swaps & 1u) << 7u)) & 0x80u;
+    return res | sign;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    uint acc_pay = a_pay[i];
+    uint rhs_pay = b_pay[i];
+
+    uint ma = a_meta[i];
+    uint mb = b_meta[i];
+    uint acc_blade = (ma >> 8u) & 0xFFu;
+    uint rhs_blade = (mb >> 8u) & 0xFFu;
+    int acc_scale = bitfieldExtract(int(ma), 16, 16);
+    int rhs_scale = bitfieldExtract(int(mb), 16, 16);
+    uint acc_flags = ma & 0x01u;
+    uint rhs_flags = mb & 0x01u;
+
+    for (uint k = 0u; k < pc.iters; ++k) {
+        uint hi, lo;
+        umulExtended(acc_pay, rhs_pay, hi, lo);
+        // Round-to-nearest Q2.30: add 2^29 with carry into hi
+        uint lo_r = lo + 0x20000000u;
+        uint carry = uint(lo_r < lo);
+        acc_pay = ((hi + carry) << 2u) | (lo_r >> 30u);
+
+        acc_blade = blade_mul_euclid(acc_blade, rhs_blade);
+        acc_scale = clamp(acc_scale + rhs_scale, -32768, 32767);
+        acc_flags = acc_flags | rhs_flags;
+    }
+
+    c_pay[i] = acc_pay;
+    c_meta[i] = (uint(acc_scale & 0xFFFF) << 16u) | (acc_blade << 8u) | acc_flags;
+}

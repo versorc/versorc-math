@@ -9,9 +9,22 @@ use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 /// Fixed-size stack-allocated Multivector in Clifford Algebra Cl(p, q, r).
 /// - P, Q, R: Metric signature.
 /// - N: Algebra dimension (2^(P + Q + R)).
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Multivector<const P: usize, const Q: usize, const R: usize, const N: usize> {
     pub coords: [f32; N],
+}
+
+#[cfg(feature = "bytemuck")]
+unsafe impl<const P: usize, const Q: usize, const R: usize, const N: usize> bytemuck::Zeroable
+    for Multivector<P, Q, R, N>
+{
+}
+
+#[cfg(feature = "bytemuck")]
+unsafe impl<const P: usize, const Q: usize, const R: usize, const N: usize> bytemuck::Pod
+    for Multivector<P, Q, R, N>
+{
 }
 
 impl<const P: usize, const Q: usize, const R: usize, const N: usize> Default

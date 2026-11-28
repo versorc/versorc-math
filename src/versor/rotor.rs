@@ -7,7 +7,9 @@ use super::VersorAction;
 
 /// Planar 2-Versor (Rotor) operating in a single bivector plane.
 /// R = cos(theta / 2) + B * sin(theta / 2)
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PlanarRotor {
     pub cos_half: f32,
     pub sin_half: f32,

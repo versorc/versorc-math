@@ -4,11 +4,23 @@
 // ============================================================================
 
 pub mod clifford_3bit;
+pub mod clifford_3bit_g64;
+pub mod clifford_4bit_dp4a;
 pub mod turboquant;
 
 pub use clifford_3bit::{
     bf16_to_f32, compute_lloyd_max_1d, compute_symmetric_lloyd_max_3bit, f32_to_bf16,
     Clifford3BitCacheLine64, Clifford3BitTensor, Clifford3BitWord64, LLOYD_MAX_3BIT_BOUNDS,
     LLOYD_MAX_3BIT_CENTROIDS,
+};
+pub use clifford_3bit_g64::{
+    matvec_clifford3_g64_bytes_prerotated, Clifford3G64Pair128, CLIFFORD3_G64_PAIR_BYTES,
+    CLIFFORD3_G64_PAIR_U32S, CLIFFORD3_G64_PAIR_WEIGHTS,
+};
+pub use clifford_4bit_dp4a::{
+    dot_row_clifford4_dp4a_prepared, f16_to_f32, f32_to_f16,
+    matvec_clifford4_dp4a_bytes_prerotated, matvec_clifford4_dp4a_prepared, Clifford4Dp4aPair128,
+    PreparedClifford4Input, CLIFFORD4_DP4A_PAIR_BYTES, CLIFFORD4_DP4A_PAIR_U32S,
+    CLIFFORD4_DP4A_PAIR_WEIGHTS,
 };
 pub use turboquant::{TurboQuantBlock32, TurboQuantCacheLine64, TurboQuantTensor};

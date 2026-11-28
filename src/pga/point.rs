@@ -12,7 +12,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 /// Standard affine points have homogeneous weight w = 1.0.
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PgaPoint {
     pub x: f32, // e032
     pub y: f32, // e013

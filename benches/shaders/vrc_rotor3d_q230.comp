@@ -1,0 +1,124 @@
+#version 450
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint iters;
+} pc;
+
+// Signed Q2.30 3D rotors (4 x int32 = 16 B/rotor) and 3D vectors (4 x int32 padded = 16 B/vec)
+layout(std430, binding = 0) readonly buffer A_Rotor { ivec4 a_rot[]; };
+layout(std430, binding = 1) readonly buffer B_Rotor { ivec4 b_rot[]; };
+layout(std430, binding = 2) writeonly buffer C_Rotor { ivec4 c_rot[]; };
+
+layout(std430, binding = 3) readonly buffer In_Vec { ivec4 in_vec[]; };
+layout(std430, binding = 4) writeonly buffer Out_Vec { ivec4 out_vec[]; };
+
+// Exact signed Q2.30 multiply-accumulate term using hardware imulExtended (64-bit exact intermediate)
+void imul_acc(int a, int b, inout int hi_acc, inout uint lo_acc) {
+    int hi, lo_s;
+    imulExtended(a, b, hi, lo_s);
+    uint lo = uint(lo_s);
+    uint new_lo = lo_acc + lo;
+    int carry = int(new_lo < lo_acc);
+    lo_acc = new_lo;
+    hi_acc = hi_acc + hi + carry;
+}
+
+void imul_sub(int a, int b, inout int hi_acc, inout uint lo_acc) {
+    int hi, lo_s;
+    imulExtended(a, b, hi, lo_s);
+    uint lo = uint(lo_s);
+    int borrow = int(lo_acc < lo);
+    lo_acc = lo_acc - lo;
+    hi_acc = hi_acc - hi - borrow;
+}
+
+int finish_q30(int hi, uint lo) {
+    // Round-to-nearest-away-from-zero: add 2^29 for non-negative, or symmetric shift
+    uint lo_r = lo + 0x20000000u;
+    int carry = int(lo_r < lo);
+    int hi_r = hi + carry;
+    return (hi_r << 2) | int(lo_r >> 30u);
+}
+
+ivec4 rotor_mul_q30(ivec4 a, ivec4 b) {
+    int hw = 0, hx = 0, hy = 0, hz = 0;
+    uint lw = 0u, lx = 0u, ly = 0u, lz = 0u;
+
+    // w = w1*w2 - x1*x2 - y1*y2 - z1*z2
+    imul_acc(a.x, b.x, hw, lw);
+    imul_sub(a.y, b.y, hw, lw);
+    imul_sub(a.z, b.z, hw, lw);
+    imul_sub(a.w, b.w, hw, lw);
+
+    // x = w1*x2 + x1*w2 + y1*z2 - z1*y2
+    imul_acc(a.x, b.y, hx, lx);
+    imul_acc(a.y, b.x, hx, lx);
+    imul_acc(a.z, b.w, hx, lx);
+    imul_sub(a.w, b.z, hx, lx);
+
+    // y = w1*y2 - x1*z2 + y1*w2 + z1*x2
+    imul_acc(a.x, b.z, hy, ly);
+    imul_sub(a.y, b.w, hy, ly);
+    imul_acc(a.z, b.x, hy, ly);
+    imul_acc(a.w, b.y, hy, ly);
+
+    // z = w1*z2 + x1*y2 - y1*x2 + z1*w2
+    imul_acc(a.x, b.w, hz, lz);
+    imul_acc(a.y, b.z, hz, lz);
+    imul_sub(a.z, b.y, hz, lz);
+    imul_acc(a.w, b.x, hz, lz);
+
+    return ivec4(
+        finish_q30(hw, lw),
+        finish_q30(hx, lx),
+        finish_q30(hy, ly),
+        finish_q30(hz, lz)
+    );
+}
+
+// GA 3D Rotor Sandwich: v' = R v R~ = v + w*t + (q x t), where t = 2*(q x v)
+ivec3 rotor_sandwich_q30(ivec4 r, ivec3 v) {
+    // q = (r.y, r.z, r.w), w = r.x
+    int htx = 0, hty = 0, htz = 0;
+    uint ltx = 0u, lty = 0u, ltz = 0u;
+    imul_acc(r.z, v.z, htx, ltx); imul_sub(r.w, v.y, htx, ltx);
+    imul_acc(r.w, v.x, hty, lty); imul_sub(r.y, v.z, hty, lty);
+    imul_acc(r.y, v.y, htz, ltz); imul_sub(r.z, v.x, htz, ltz);
+
+    // Multiply by 2 => shift right by 29 instead of 30 (done by << 1 on finish_q30)
+    int tx = finish_q30(htx, ltx) << 1;
+    int ty = finish_q30(hty, lty) << 1;
+    int tz = finish_q30(htz, ltz) << 1;
+
+    int hox = 0, hoy = 0, hoz = 0;
+    uint lox = 0u, loy = 0u, loz = 0u;
+    // w*t + (q x t)
+    imul_acc(r.x, tx, hox, lox); imul_acc(r.z, tz, hox, lox); imul_sub(r.w, ty, hox, lox);
+    imul_acc(r.x, ty, hoy, loy); imul_acc(r.w, tx, hoy, loy); imul_sub(r.y, tz, hoy, loy);
+    imul_acc(r.x, tz, hoz, loz); imul_acc(r.y, ty, hoz, loz); imul_sub(r.z, tx, hoz, loz);
+
+    return ivec3(
+        v.x + finish_q30(hox, lox),
+        v.y + finish_q30(hoy, loy),
+        v.z + finish_q30(hoz, loz)
+    );
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    ivec4 acc_r = a_rot[i];
+    ivec4 rhs_r = b_rot[i];
+    ivec3 v = in_vec[i].xyz;
+
+    for (uint k = 0u; k < pc.iters; ++k) {
+        acc_r = rotor_mul_q30(acc_r, rhs_r);
+        v = rotor_sandwich_q30(acc_r, v);
+    }
+
+    c_rot[i] = acc_r;
+    out_vec[i] = ivec4(v, 0);
+}

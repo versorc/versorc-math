@@ -15,7 +15,7 @@ use std::ops::{Add, Mul, Neg, Sub};
 /// M = s + (b23*e23 + b31*e31 + b12*e12) + (d01*e01 + d02*e02 + d03*e03) + e0123*e0123.
 #[repr(C, align(32))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PgaMotor {
     pub s: f32,     // 1: Scalar component
     pub b23: f32,   // e23: Rotational bivector x (quaternion -i)

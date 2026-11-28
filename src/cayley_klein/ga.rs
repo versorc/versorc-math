@@ -113,6 +113,7 @@ fn ck_canonical_swap_sign(mask_a: u8, mask_b: u8) -> f32 {
 /// - 15: e0123 = I (Full pseudoscalar)
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct CkMultivector3D {
     pub c: [f32; 16],
 }

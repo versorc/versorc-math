@@ -125,6 +125,7 @@ pub fn compute_symmetric_lloyd_max_3bit(
 /// Total: 64 bits (8 bytes). Zero bit waste.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Clifford3BitWord64(pub u64);
 
 impl Clifford3BitWord64 {
@@ -228,6 +229,80 @@ impl Clifford3BitWord64 {
         Self(bits)
     }
 
+    /// Computes exact reconstruction squared error of `self` against `weights` under `centroids`.
+    #[inline]
+    fn recon_sse(&self, weights: &[f32; 16], centroids: &[f32; 4]) -> f32 {
+        let scale = self.scale();
+        let mut sse = 0.0f32;
+        for (i, &w) in weights.iter().enumerate() {
+            let code = ((self.0 >> (i * 3)) & 0x7) as usize;
+            let sign = if (code & 0x4) != 0 { -1.0f32 } else { 1.0f32 };
+            let rec = sign * centroids[code & 0x3] * scale;
+            let d = w - rec;
+            sse += d * d;
+        }
+        sse
+    }
+
+    /// Encodes 16 float weights with 2-step alternating least-squares refinement
+    /// (code assignment -> optimal scale -> re-assignment -> optimal scale),
+    /// selecting the strictly lowest-SSE BF16-snapped candidate.
+    pub fn pack_refined_2step(weights: &[f32; 16]) -> Self {
+        Self::pack_refined_2step_with_codebook(
+            weights,
+            &LLOYD_MAX_3BIT_CENTROIDS,
+            &LLOYD_MAX_3BIT_BOUNDS,
+        )
+    }
+
+    /// Encodes 16 float weights with 2-step alternating least-squares refinement
+    /// using caller-provided symmetric Lloyd-Max `(centroids, bounds)`.
+    pub fn pack_refined_2step_with_codebook(
+        weights: &[f32; 16],
+        centroids: &[f32; 4],
+        bounds: &[f32; 3],
+    ) -> Self {
+        let sum_sq: f32 = weights.iter().map(|&w| w * w).sum();
+        if sum_sq <= 1e-24 {
+            return Self(0);
+        }
+        let std_dev = (sum_sq / 16.0).sqrt().max(1e-8);
+
+        // Step 1: initial assignment at std_dev -> orthogonal LS alpha_1
+        let (bits1, dot1, norm1) = Self::encode_bits(weights, 1.0 / std_dev, centroids, bounds);
+        let alpha1 = if norm1 > 1e-12 {
+            (dot1 / norm1).max(1e-8)
+        } else {
+            std_dev
+        };
+        let cand1 = Self(bits1 | ((f32_to_bf16(alpha1) as u64) << 48));
+        let sse1 = cand1.recon_sse(weights, centroids);
+
+        // Step 2: re-assign codes at alpha1 -> orthogonal LS alpha_2
+        let (bits2, dot2, norm2) = Self::encode_bits(weights, 1.0 / alpha1, centroids, bounds);
+        let alpha2 = if norm2 > 1e-12 {
+            (dot2 / norm2).max(1e-8)
+        } else {
+            alpha1
+        };
+        let cand2 = Self(bits2 | ((f32_to_bf16(alpha2) as u64) << 48));
+        let sse2 = cand2.recon_sse(weights, centroids);
+
+        // Step 3 (free BF16-snapped check): re-assign at snapped bf16(alpha2)
+        let alpha2_bf16 = cand2.scale().max(1e-8);
+        let (bits3, _, _) = Self::encode_bits(weights, 1.0 / alpha2_bf16, centroids, bounds);
+        let cand3 = Self(bits3 | ((f32_to_bf16(alpha2_bf16) as u64) << 48));
+        let sse3 = cand3.recon_sse(weights, centroids);
+
+        if sse3 <= sse2 && sse3 <= sse1 {
+            cand3
+        } else if sse2 <= sse1 {
+            cand2
+        } else {
+            cand1
+        }
+    }
+
     /// Extracts the BF16 scale factor as FP32.
     #[inline(always)]
     pub fn scale(&self) -> f32 {
@@ -274,6 +349,7 @@ impl Clifford3BitWord64 {
 /// Size is exactly 64 bytes (1 L1d cache line) and 64-byte cache-line aligned.
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Clifford3BitCacheLine64 {
     pub words: [Clifford3BitWord64; 8],
 }
@@ -296,6 +372,17 @@ impl Clifford3BitCacheLine64 {
         for b in 0..8 {
             let chunk_weights: &[f32; 16] = weights[b * 16..(b + 1) * 16].try_into().unwrap();
             words[b] = Clifford3BitWord64::pack_least_squares(chunk_weights);
+        }
+        Self { words }
+    }
+
+    /// Packs 128 float weights using 2-step alternating least-squares refinement
+    /// for strictly lower reconstruction MSE with bit-identical wire format.
+    pub fn pack_128_refined(weights: &[f32; 128]) -> Self {
+        let mut words = [Clifford3BitWord64(0); 8];
+        for b in 0..8 {
+            let chunk_weights: &[f32; 16] = weights[b * 16..(b + 1) * 16].try_into().unwrap();
+            words[b] = Clifford3BitWord64::pack_refined_2step(chunk_weights);
         }
         Self { words }
     }

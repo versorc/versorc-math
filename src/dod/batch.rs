@@ -15,6 +15,7 @@ use crate::poincare::cayley_klein::CayleyKleinSpace;
 /// Strictly matches the physical 64-byte line width of modern L1d/L2 caches.
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Universal64Accumulator {
     pub lanes: [f32; 16],
 }
@@ -54,6 +55,7 @@ impl Universal64Accumulator {
 /// Universal 64-byte raw chunk for SWAR and bitwise memory streaming.
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Universal64Chunk {
     pub words: [u64; 8],
 }
@@ -70,6 +72,7 @@ impl Default for Universal64Chunk {
 /// Total size: 256 bytes (fits cleanly in 4 contiguous L1d cache lines).
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct SoABatch16 {
     pub x: [f32; 16],
     pub y: [f32; 16],
@@ -245,7 +248,7 @@ impl SoABatch16 {
 /// Guarantees optimal cache line prefetching and zero-straddle SIMD vectorization.
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct SoAPgaMotorBatch16 {
     pub s: [f32; 16],     // Cache line 0: 64 bytes
     pub b23: [f32; 16],   // Cache line 1: 64 bytes

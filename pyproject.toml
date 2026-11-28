@@ -4,18 +4,20 @@ build-backend = "maturin"
 
 [project]
 name = "versorc-math"
-version = "0.1.2"
-description = "Clifford Geometric Algebra, Versor Operators, and High-Dimensional Quantization"
+version = "0.2.0"
+description = "Clifford Geometric Algebra, 64-byte DOP Versor Kernels, and High-Dimensional Quantization"
 readme = "README.md"
 authors = [{ name = "The VersorC Project Contributors", email = "zeph.systems@proton.me" }]
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
 dependencies = []
+keywords = ["geometric-algebra", "clifford", "simd", "vulkan", "fixed-point", "robotics"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: Apache Software License",
     "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 

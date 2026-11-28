@@ -960,6 +960,45 @@ pub mod vulkan {
             Ok(())
         }
 
+        /// Dispatches 3D PGA motor rigid transformations over homogeneous `[N, 4]` points into `out_xyzw` without allocations.
+        pub fn dispatch_pga_transform_homogeneous_into(
+            &self,
+            points_xyzw: &[[f32; 4]],
+            motor: &PgaMotor,
+            out_xyzw: &mut [[f32; 4]],
+        ) -> Result<(), String> {
+            let n = points_xyzw.len();
+            if out_xyzw.len() != n {
+                return Err(format!(
+                    "PGA output length mismatch (expected {}, got {})",
+                    n,
+                    out_xyzw.len()
+                ));
+            }
+            if n == 0 {
+                return Ok(());
+            }
+
+            let n_u32 = checked_u32(n, "points_xyzw.len()")?;
+            let size = checked_buffer_size::<[f32; 4]>(n)?;
+            let unit_motor = motor.normalized();
+            let pc = PgaTransformPushConstants::new(n_u32, &unit_motor);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(points_xyzw),
+                    size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out_xyzw)),
+            ];
+
+            self.execute_kernel(
+                ComputeKernel::PgaTransform,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
         /// Dispatches 3D PGA motor rigid transformations over an `[N, 3]` tensor batch in GPU VRAM.
         pub fn dispatch_pga_transform(
             &self,
@@ -971,55 +1010,42 @@ pub mod vulkan {
                 return Ok(Vec::new());
             }
 
-            let n_u32 = checked_u32(n, "points.len()")?;
-            let _ = checked_buffer_size::<[f32; 4]>(n)?;
             let in_data: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
             let mut out_data = vec![[0.0f32; 4]; n];
-
-            let unit_motor = motor.normalized();
-            let pc = PgaTransformPushConstants::new(n_u32, &unit_motor);
-            let mut slots = [
-                BufferSlot::ReadOnly {
-                    data: bytemuck::cast_slice(&in_data),
-                    size: checked_buffer_size::<[f32; 4]>(n)?,
-                },
-                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(&mut out_data)),
-            ];
-
-            self.execute_kernel(
-                ComputeKernel::PgaTransform,
-                &mut slots,
-                bytemuck::bytes_of(&pc),
-                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
-            )?;
-
+            self.dispatch_pga_transform_homogeneous_into(&in_data, motor, &mut out_data)?;
             Ok(out_data.into_iter().map(|p| [p[0], p[1], p[2]]).collect())
         }
 
-        /// Dispatches dense residual vector addition (`a + b`) on GPU.
-        pub fn dispatch_vec_add(&self, a: &[f32], b: &[f32]) -> Result<Vec<f32>, String> {
-            if a.len() != b.len() {
+        /// Dispatches dense residual vector addition (`out = a + b`) into pre-allocated `out` slice.
+        pub fn dispatch_vec_add_into(
+            &self,
+            a: &[f32],
+            b: &[f32],
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            if a.len() != b.len() || out.len() != a.len() {
                 return Err(format!(
-                    "Vectors a and b must have identical length (got {} vs {})",
+                    "Vectors a, b, and out must have identical length (got {}, {}, {})",
                     a.len(),
-                    b.len()
+                    b.len(),
+                    out.len()
                 ));
             }
             let n = a.len();
             if n == 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
 
             let n_u32 = checked_u32(n, "a.len()")?;
             let size = checked_buffer_size::<f32>(n)?;
-            let mut out = b.to_vec();
+            out.copy_from_slice(b);
             let pc = VecAddPushConstants::new(n_u32);
             let mut slots = [
                 BufferSlot::ReadOnly {
                     data: bytemuck::cast_slice(a),
                     size,
                 },
-                BufferSlot::InOut(bytemuck::cast_slice_mut(&mut out)),
+                BufferSlot::InOut(bytemuck::cast_slice_mut(out)),
             ];
 
             self.execute_kernel(
@@ -1027,23 +1053,36 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
-            )?;
+            )
+        }
 
+        /// Dispatches dense residual vector addition (`a + b`) on GPU.
+        pub fn dispatch_vec_add(&self, a: &[f32], b: &[f32]) -> Result<Vec<f32>, String> {
+            let mut out = vec![0.0f32; b.len()];
+            self.dispatch_vec_add_into(a, b, &mut out)?;
             Ok(out)
         }
 
-        /// Dispatches a batch `Cl(3, 0)` multivector operation (`op_code` `0..=12`) in GPU VRAM.
+        /// Dispatches a batch `Cl(3, 0)` multivector operation (`op_code` `0..=12`) into `results`.
         /// Unary ops (`8..=12`: Hodge Dual, Reversion, Involution, Conjugation, Undual) ignore `b`.
         /// Binary ops (`0..=7`: GP, Wedge, LeftContract, Hestenes, Meet, Commutator, Anticommutator, Sandwich) require `b.len() == a.len()`.
-        pub fn dispatch_cl3_batch(
+        pub fn dispatch_cl3_batch_into(
             &self,
             a: &[[f32; 8]],
             b: &[[f32; 8]],
             op_code: u32,
-        ) -> Result<Vec<[f32; 8]>, String> {
+            results: &mut [[f32; 8]],
+        ) -> Result<(), String> {
             let n = a.len();
+            if results.len() != n {
+                return Err(format!(
+                    "Cl(3, 0) output length mismatch (expected {}, got {})",
+                    n,
+                    results.len()
+                ));
+            }
             if n == 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
 
             let is_unary = (8..=12).contains(&op_code);
@@ -1063,7 +1102,6 @@ pub mod vulkan {
             } else {
                 &b[..b.len().min(n)]
             };
-            let mut results = vec![[0.0f32; 8]; n];
             let pc = GaCl3BatchPushConstants::new(n_u32, op_code);
 
             let mut slots = [
@@ -1075,7 +1113,7 @@ pub mod vulkan {
                     data: bytemuck::cast_slice(b_slice),
                     size,
                 },
-                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(&mut results)),
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(results)),
             ];
 
             self.execute_kernel(
@@ -1083,25 +1121,43 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
-            )?;
+            )
+        }
 
+        /// Dispatches a batch `Cl(3, 0)` multivector operation (`op_code` `0..=12`) in GPU VRAM.
+        /// Unary ops (`8..=12`: Hodge Dual, Reversion, Involution, Conjugation, Undual) ignore `b`.
+        /// Binary ops (`0..=7`: GP, Wedge, LeftContract, Hestenes, Meet, Commutator, Anticommutator, Sandwich) require `b.len() == a.len()`.
+        pub fn dispatch_cl3_batch(
+            &self,
+            a: &[[f32; 8]],
+            b: &[[f32; 8]],
+            op_code: u32,
+        ) -> Result<Vec<[f32; 8]>, String> {
+            let mut results = vec![[0.0f32; 8]; a.len()];
+            self.dispatch_cl3_batch_into(a, b, op_code, &mut results)?;
             Ok(results)
         }
 
-        /// Dispatches Poincare/Hyperbolic batch operations (`0=Mobius Add`, `1=Geodesic Distance`,
-        /// `2=Spherical Inversion`, `3=Poincare to Klein`, `4=Klein to Poincare`, `5=Einstein Midpoint`).
-        /// Always returns `Vec<[f32; 3]>`; for distance (`op_code == 1`), result is in `[0]`.
-        pub fn dispatch_poincare_batch(
+        /// Dispatches Poincare/Hyperbolic batch operations into pre-allocated `results` slice.
+        pub fn dispatch_poincare_batch_into(
             &self,
             u: &[[f32; 3]],
             v: &[[f32; 3]],
             op_code: u32,
             sphere_center: [f32; 3],
             sphere_radius: f32,
-        ) -> Result<Vec<[f32; 3]>, String> {
+            results: &mut [[f32; 3]],
+        ) -> Result<(), String> {
             let n = u.len();
+            if results.len() != n {
+                return Err(format!(
+                    "Poincare output length mismatch (expected {}, got {})",
+                    n,
+                    results.len()
+                ));
+            }
             if n == 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
 
             let is_binary = op_code == 0 || op_code == 1 || op_code == 5;
@@ -1121,7 +1177,6 @@ pub mod vulkan {
             } else {
                 &v[..v.len().min(n)]
             };
-            let mut results = vec![[0.0f32; 3]; n];
             let pc = PoincareBatchPushConstants::new(n_u32, op_code, sphere_center, sphere_radius);
 
             let mut slots = [
@@ -1133,7 +1188,7 @@ pub mod vulkan {
                     data: bytemuck::cast_slice(v_slice),
                     size,
                 },
-                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(&mut results)),
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(results)),
             ];
 
             self.execute_kernel(
@@ -1141,8 +1196,29 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
-            )?;
+            )
+        }
 
+        /// Dispatches Poincare/Hyperbolic batch operations (`0=Mobius Add`, `1=Geodesic Distance`,
+        /// `2=Spherical Inversion`, `3=Poincare to Klein`, `4=Klein to Poincare`, `5=Einstein Midpoint`).
+        /// Always returns `Vec<[f32; 3]>`; for distance (`op_code == 1`), result is in `[0]`.
+        pub fn dispatch_poincare_batch(
+            &self,
+            u: &[[f32; 3]],
+            v: &[[f32; 3]],
+            op_code: u32,
+            sphere_center: [f32; 3],
+            sphere_radius: f32,
+        ) -> Result<Vec<[f32; 3]>, String> {
+            let mut results = vec![[0.0f32; 3]; u.len()];
+            self.dispatch_poincare_batch_into(
+                u,
+                v,
+                op_code,
+                sphere_center,
+                sphere_radius,
+                &mut results,
+            )?;
             Ok(results)
         }
 
@@ -1154,6 +1230,46 @@ pub mod vulkan {
         ) -> Result<Vec<f32>, String> {
             let pts = self.dispatch_poincare_batch(u, v, 1, [0.0; 3], 1.0)?;
             Ok(pts.into_iter().map(|p| p[0]).collect())
+        }
+
+        /// Dispatches 3D Conformal Geometric Algebra (CGA) transformations over homogeneous `[N, 4]` points into `out_xyzw`.
+        pub fn dispatch_cga_transform_homogeneous_into(
+            &self,
+            points_xyzw: &[[f32; 4]],
+            pc: &CgaTransformPushConstants,
+            out_xyzw: &mut [[f32; 4]],
+        ) -> Result<(), String> {
+            let n = points_xyzw.len();
+            if out_xyzw.len() != n {
+                return Err(format!(
+                    "CGA output length mismatch (expected {}, got {})",
+                    n,
+                    out_xyzw.len()
+                ));
+            }
+            if n == 0 {
+                return Ok(());
+            }
+
+            let n_u32 = checked_u32(n, "points_xyzw.len()")?;
+            let size = checked_buffer_size::<[f32; 4]>(n)?;
+            let mut bound_pc = *pc;
+            bound_pc.num_points = n_u32;
+
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(points_xyzw),
+                    size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out_xyzw)),
+            ];
+
+            self.execute_kernel(
+                ComputeKernel::CgaTransform,
+                &mut slots,
+                bytemuck::bytes_of(&bound_pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
         }
 
         /// Dispatches 3D Conformal Geometric Algebra (CGA) transformations
@@ -1168,29 +1284,9 @@ pub mod vulkan {
                 return Ok(Vec::new());
             }
 
-            let n_u32 = checked_u32(n, "points.len()")?;
-            let size = checked_buffer_size::<[f32; 4]>(n)?;
             let in_data: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
             let mut out_data = vec![[0.0f32; 4]; n];
-
-            let mut bound_pc = *pc;
-            bound_pc.num_points = n_u32;
-
-            let mut slots = [
-                BufferSlot::ReadOnly {
-                    data: bytemuck::cast_slice(&in_data),
-                    size,
-                },
-                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(&mut out_data)),
-            ];
-
-            self.execute_kernel(
-                ComputeKernel::CgaTransform,
-                &mut slots,
-                bytemuck::bytes_of(&bound_pc),
-                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
-            )?;
-
+            self.dispatch_cga_transform_homogeneous_into(&in_data, pc, &mut out_data)?;
             Ok(out_data.into_iter().map(|p| [p[0], p[1], p[2]]).collect())
         }
 
@@ -1240,28 +1336,29 @@ pub mod vulkan {
             )
         }
 
-        /// Dispatches Root Mean Square Normalization (RMSNorm) with subgroup parallel reduction on GPU.
-        pub fn dispatch_rmsnorm(
+        /// Dispatches Root Mean Square Normalization (RMSNorm) into pre-allocated `out` slice on GPU.
+        pub fn dispatch_rmsnorm_into(
             &self,
             x: &[f32],
             gamma: &[f32],
             eps: f32,
-        ) -> Result<Vec<f32>, String> {
-            if x.len() != gamma.len() {
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            if x.len() != gamma.len() || out.len() != x.len() {
                 return Err(format!(
-                    "Vector x and gamma must have identical dimension (got {} vs {})",
+                    "Vectors x, gamma, and out must have identical dimension (got {}, {}, {})",
                     x.len(),
-                    gamma.len()
+                    gamma.len(),
+                    out.len()
                 ));
             }
             let n = x.len();
             if n == 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
 
             let d_model = checked_u32(n, "x.len()")?;
             let size = checked_buffer_size::<f32>(n)?;
-            let mut out = vec![0.0f32; n];
             let pc = RmsNormPushConstants::new(d_model, eps, 0);
 
             let mut slots = [
@@ -1273,7 +1370,7 @@ pub mod vulkan {
                     data: bytemuck::cast_slice(gamma),
                     size,
                 },
-                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(&mut out)),
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
             ];
 
             // Single-workgroup subgroup reduction inside rmsnorm.comp (local_size_x = 128).
@@ -1282,28 +1379,43 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [1, 1, 1],
-            )?;
+            )
+        }
 
+        /// Dispatches Root Mean Square Normalization (RMSNorm) with subgroup parallel reduction on GPU.
+        pub fn dispatch_rmsnorm(
+            &self,
+            x: &[f32],
+            gamma: &[f32],
+            eps: f32,
+        ) -> Result<Vec<f32>, String> {
+            let mut out = vec![0.0f32; x.len()];
+            self.dispatch_rmsnorm_into(x, gamma, eps, &mut out)?;
             Ok(out)
         }
 
-        /// Dispatches SiLU-Mul / SwiGLU activation fusion (`act = silu(gate) * up`) on GPU.
-        pub fn dispatch_silu_mul(&self, gate: &[f32], up: &[f32]) -> Result<Vec<f32>, String> {
-            if gate.len() != up.len() {
+        /// Dispatches SiLU-Mul / SwiGLU activation fusion (`out = silu(gate) * up`) into pre-allocated `out`.
+        pub fn dispatch_silu_mul_into(
+            &self,
+            gate: &[f32],
+            up: &[f32],
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            if gate.len() != up.len() || out.len() != gate.len() {
                 return Err(format!(
-                    "Gate and Up vector lengths must match (got {} vs {})",
+                    "Gate, Up, and Out vector lengths must match (got {}, {}, {})",
                     gate.len(),
-                    up.len()
+                    up.len(),
+                    out.len()
                 ));
             }
             let n = gate.len();
             if n == 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
 
             let n_u32 = checked_u32(n, "gate.len()")?;
             let size = checked_buffer_size::<f32>(n)?;
-            let mut out = vec![0.0f32; n];
             let pc = SiluMulPushConstants::new(n_u32);
 
             let mut slots = [
@@ -1315,7 +1427,7 @@ pub mod vulkan {
                     data: bytemuck::cast_slice(up),
                     size,
                 },
-                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(&mut out)),
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
             ];
 
             self.execute_kernel(
@@ -1323,8 +1435,13 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
-            )?;
+            )
+        }
 
+        /// Dispatches SiLU-Mul / SwiGLU activation fusion (`act = silu(gate) * up`) on GPU.
+        pub fn dispatch_silu_mul(&self, gate: &[f32], up: &[f32]) -> Result<Vec<f32>, String> {
+            let mut out = vec![0.0f32; gate.len()];
+            self.dispatch_silu_mul_into(gate, up, &mut out)?;
             Ok(out)
         }
     }

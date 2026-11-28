@@ -12,7 +12,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 /// Represents the affine plane equation: a*x + b*y + c*z + d = 0.
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PgaPlane {
     pub d: f32, // e0: Ideal component (distance scalar when normalized)
     pub a: f32, // e1: Normal x

@@ -15,7 +15,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 /// Alignment: 32 bytes (8 floats: x, y, z, no, ni, plus 3 padding floats).
 #[repr(C, align(32))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct CgaVector5D {
     pub x: f32,  // e1: Euclidean x
     pub y: f32,  // e2: Euclidean y

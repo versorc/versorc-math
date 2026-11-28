@@ -10,7 +10,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 /// Metric interval: s^2 = (ct)^2 - (x^2 + y^2 + z^2).
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct StaVector {
     pub ct: f32, // \gamma_0: Time component (c * t)
     pub x: f32,  // \gamma_1: Spatial x
@@ -154,7 +154,7 @@ impl Div<f32> for StaVector {
 /// Unifies electric and magnetic field vectors into a single grade-2 bivector.
 #[repr(C, align(32))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct StaBivector {
     pub ex: f32, // \gamma_1 \gamma_0: Electric field x
     pub ey: f32, // \gamma_2 \gamma_0: Electric field y
@@ -222,7 +222,7 @@ impl StaBivector {
 /// B = cosh(phi/2) - sinh(phi/2) * (v_hat . \sigma).
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct StaLorentzBoost {
     pub cosh_half: f32,
     pub sinh_half_x: f32,
@@ -329,7 +329,7 @@ pub struct SpinorBilinearCovariants {
 /// Alignment: 32 bytes (cache line half, 8 floats).
 #[repr(C, align(32))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct StaSpinor {
     pub scalar: f32,       // Grade 0: alpha
     pub ex: f32,           // Grade 2: boost x (\gamma_1 \gamma_0)

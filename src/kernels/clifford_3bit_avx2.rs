@@ -141,6 +141,7 @@ pub fn dot_clifford_3bit_cache_line_avx2(line: &Clifford3BitCacheLine64, x: &[f3
 }
 
 /// Hoists YMM constants outside all loops so the inner 128-weight cache-line kernel is fully inlined.
+/// Uses 4 independent YMM accumulators (`acc0..acc3`) per row to break FMA latency chains.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn matvec_rows_avx2(
@@ -157,37 +158,78 @@ unsafe fn matvec_rows_avx2(
     for (r, out_val) in out.iter_mut().enumerate().take(rows) {
         let mut acc0 = _mm256_setzero_ps();
         let mut acc1 = _mm256_setzero_ps();
+        let mut acc2 = _mm256_setzero_ps();
+        let mut acc3 = _mm256_setzero_ps();
         let row_lines = &cache_lines[r * lines_per_row..(r + 1) * lines_per_row];
 
         for (l, line) in row_lines.iter().enumerate() {
             let line_x_ptr = x_rot.as_ptr().add(l * 128);
-            for pair in 0..4 {
-                let b0 = pair * 2;
-                let b1 = b0 + 1;
-                acc0 = accumulate_word_avx2(
-                    line.words[b0].0,
-                    line_x_ptr.add(b0 * 16),
-                    table,
-                    shifts,
-                    mask_7,
-                    acc0,
-                );
-                acc1 = accumulate_word_avx2(
-                    line.words[b1].0,
-                    line_x_ptr.add(b1 * 16),
-                    table,
-                    shifts,
-                    mask_7,
-                    acc1,
-                );
-            }
+            acc0 = accumulate_word_avx2(line.words[0].0, line_x_ptr, table, shifts, mask_7, acc0);
+            acc1 = accumulate_word_avx2(
+                line.words[1].0,
+                line_x_ptr.add(16),
+                table,
+                shifts,
+                mask_7,
+                acc1,
+            );
+            acc2 = accumulate_word_avx2(
+                line.words[2].0,
+                line_x_ptr.add(32),
+                table,
+                shifts,
+                mask_7,
+                acc2,
+            );
+            acc3 = accumulate_word_avx2(
+                line.words[3].0,
+                line_x_ptr.add(48),
+                table,
+                shifts,
+                mask_7,
+                acc3,
+            );
+            acc0 = accumulate_word_avx2(
+                line.words[4].0,
+                line_x_ptr.add(64),
+                table,
+                shifts,
+                mask_7,
+                acc0,
+            );
+            acc1 = accumulate_word_avx2(
+                line.words[5].0,
+                line_x_ptr.add(80),
+                table,
+                shifts,
+                mask_7,
+                acc1,
+            );
+            acc2 = accumulate_word_avx2(
+                line.words[6].0,
+                line_x_ptr.add(96),
+                table,
+                shifts,
+                mask_7,
+                acc2,
+            );
+            acc3 = accumulate_word_avx2(
+                line.words[7].0,
+                line_x_ptr.add(112),
+                table,
+                shifts,
+                mask_7,
+                acc3,
+            );
         }
 
-        *out_val = hsum256_ps(_mm256_add_ps(acc0, acc1));
+        let sum01 = _mm256_add_ps(acc0, acc1);
+        let sum23 = _mm256_add_ps(acc2, acc3);
+        *out_val = hsum256_ps(_mm256_add_ps(sum01, sum23));
     }
 }
 
-/// Reads cache-line bytes safely via unaligned loads (zero UB) and evaluates with hoisted AVX2 constants.
+/// Reads cache-line bytes safely via unaligned loads (zero UB) and evaluates with 4 hoisted AVX2 accumulators.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn matvec_rows_unaligned_bytes_avx2(
@@ -205,25 +247,83 @@ unsafe fn matvec_rows_unaligned_bytes_avx2(
     for (r, out_val) in out.iter_mut().enumerate().take(rows) {
         let mut acc0 = _mm256_setzero_ps();
         let mut acc1 = _mm256_setzero_ps();
+        let mut acc2 = _mm256_setzero_ps();
+        let mut acc3 = _mm256_setzero_ps();
         let row_slice = &bytes[r * row_bytes..(r + 1) * row_bytes];
 
         for (l, line_bytes) in row_slice.chunks_exact(64).enumerate() {
             let words_ptr = line_bytes.as_ptr() as *const [u64; 8];
             let words = std::ptr::read_unaligned(words_ptr);
             let line_x_ptr = x_rot.as_ptr().add(l * 128);
-            for pair in 0..4 {
-                let b0 = pair * 2;
-                let b1 = b0 + 1;
-                let w0 = u64::from_le(words[b0]);
-                let w1 = u64::from_le(words[b1]);
-                acc0 =
-                    accumulate_word_avx2(w0, line_x_ptr.add(b0 * 16), table, shifts, mask_7, acc0);
-                acc1 =
-                    accumulate_word_avx2(w1, line_x_ptr.add(b1 * 16), table, shifts, mask_7, acc1);
-            }
+            acc0 = accumulate_word_avx2(
+                u64::from_le(words[0]),
+                line_x_ptr,
+                table,
+                shifts,
+                mask_7,
+                acc0,
+            );
+            acc1 = accumulate_word_avx2(
+                u64::from_le(words[1]),
+                line_x_ptr.add(16),
+                table,
+                shifts,
+                mask_7,
+                acc1,
+            );
+            acc2 = accumulate_word_avx2(
+                u64::from_le(words[2]),
+                line_x_ptr.add(32),
+                table,
+                shifts,
+                mask_7,
+                acc2,
+            );
+            acc3 = accumulate_word_avx2(
+                u64::from_le(words[3]),
+                line_x_ptr.add(48),
+                table,
+                shifts,
+                mask_7,
+                acc3,
+            );
+            acc0 = accumulate_word_avx2(
+                u64::from_le(words[4]),
+                line_x_ptr.add(64),
+                table,
+                shifts,
+                mask_7,
+                acc0,
+            );
+            acc1 = accumulate_word_avx2(
+                u64::from_le(words[5]),
+                line_x_ptr.add(80),
+                table,
+                shifts,
+                mask_7,
+                acc1,
+            );
+            acc2 = accumulate_word_avx2(
+                u64::from_le(words[6]),
+                line_x_ptr.add(96),
+                table,
+                shifts,
+                mask_7,
+                acc2,
+            );
+            acc3 = accumulate_word_avx2(
+                u64::from_le(words[7]),
+                line_x_ptr.add(112),
+                table,
+                shifts,
+                mask_7,
+                acc3,
+            );
         }
 
-        *out_val = hsum256_ps(_mm256_add_ps(acc0, acc1));
+        let sum01 = _mm256_add_ps(acc0, acc1);
+        let sum23 = _mm256_add_ps(acc2, acc3);
+        *out_val = hsum256_ps(_mm256_add_ps(sum01, sum23));
     }
 }
 

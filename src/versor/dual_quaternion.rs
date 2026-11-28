@@ -12,7 +12,7 @@ use std::ops::{Add, Mul, Neg, Sub};
 /// Memory layout: 32 bytes (16 bytes real quaternion + 16 bytes dual quaternion), 32-byte aligned.
 #[repr(C, align(32))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct DualQuaternion {
     pub real: Quaternion, // Rotation part q_r
     pub dual: Quaternion, // Translation displacement part q_d

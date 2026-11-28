@@ -20,7 +20,7 @@ pub const POINCARE_MOBIUS_BATCH_SPV: &[u8] =
 /// Push constant payload for Planar Spinor Bank (RoPE) compute shader.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct RopePushConstants {
     pub pos: u32,
     pub n_heads: u32,
@@ -50,7 +50,7 @@ impl RopePushConstants {
 /// Push constant payload for SwiGLU / SiLU-Mul fused activation compute shader.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct SiluMulPushConstants {
     pub num_elements: u32,
     pub _pad0: u32,
@@ -72,7 +72,7 @@ impl SiluMulPushConstants {
 /// Push constant payload for RMSNorm compute shader.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct RmsNormPushConstants {
     pub d_model: u32,
     pub eps: f32,
@@ -94,7 +94,7 @@ impl RmsNormPushConstants {
 /// Push constant payload for Vector Addition (Residual Stream Accumulation) compute shader.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct VecAddPushConstants {
     pub num_elements: u32,
     pub _pad0: u32,
@@ -116,7 +116,7 @@ impl VecAddPushConstants {
 /// Push constant payload for 3D Projective Geometric Algebra (PGA) rigid tensor transform on GPU.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PgaTransformPushConstants {
     pub num_points: u32,
     pub motor_s: f32,
@@ -154,7 +154,7 @@ impl PgaTransformPushConstants {
 /// Push constant payload for 3D Conformal Geometric Algebra (CGA) spherical inversion on GPU.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct CgaTransformPushConstants {
     pub num_points: u32,
     pub op_type: u32,
@@ -226,7 +226,7 @@ impl CgaTransformPushConstants {
 /// Push constant payload for unified Cl(3, 0) multivector batch operations on GPU.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct GaCl3BatchPushConstants {
     pub num_elements: u32,
     pub op_code: u32,
@@ -248,7 +248,7 @@ impl GaCl3BatchPushConstants {
 /// Push constant payload for Poincare hyperbolic and conformal batch operations on GPU.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PoincareBatchPushConstants {
     pub num_elements: u32,
     pub op_code: u32,

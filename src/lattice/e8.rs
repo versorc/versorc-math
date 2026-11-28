@@ -15,7 +15,8 @@ pub const E8_NUM_CENTROIDS: usize = E8_CODEBOOK_SIZE / E8_DIMENSION; // 128 cent
 /// E8 Lattice Codebook of 1 KiB.
 /// Explicitly aligned to 64 bytes to guarantee residence in exactly 16 contiguous L1d cache lines.
 #[repr(C, align(64))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct E8LatticeCodebook {
     /// 128 centroids x 8 integer coordinates (scaled int8) = 1024 bytes
     pub table: [i8; E8_CODEBOOK_SIZE],

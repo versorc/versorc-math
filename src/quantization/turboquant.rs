@@ -26,6 +26,7 @@ use crate::versor::DyadicWalshVersor;
 /// Total: 20 bytes (160 bits) for 32 weights.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct TurboQuantBlock32 {
     /// 3-bit base codes packed into 12 bytes (96 bits)
     pub base_codes: [u8; 12],
@@ -207,6 +208,7 @@ impl TurboQuantBlock32 {
 /// Uses 2 x TurboQuantBlock32 (40 bytes total), padded and aligned to 64 bytes.
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct TurboQuantCacheLine64 {
     pub blocks: [TurboQuantBlock32; 2],
     pub _padding: [u8; 24], // 40 + 24 = 64 bytes

@@ -1,27 +1,22 @@
 cff-version: 1.2.0
-message: "If you use versorc-math in your research or engineering systems, please cite it as below."
-title: "versorc-math: High-Performance Clifford Geometric Algebra & Versor Quantization Engine"
-abstract: "A zero-overhead, SIMD-accelerated Clifford Geometric Algebra library and Dyadic Versor quantization engine in Rust and Python, supporting Cl(3,0), Cl(2,0), 3D PGA (Projective Geometric Algebra), 3D CGA (Conformal Geometric Algebra), 4D STA (Spacetime Algebra with Lounesto spinor classification), and E8 lattice / 3-bit TurboQuant isotropic rotations."
+title: "versorc-math: High-Performance Clifford Geometric Algebra, 64-Byte DOP Kernels, and Versor Quantization Engine"
+message: "If you use versorc-math in academic research, benchmarks, or production software, please cite it using this metadata."
+type: software
 authors:
   - name: "The VersorC Project Contributors"
     email: "zeph.systems@proton.me"
-version: 0.1.2
-doi: "10.5281/zenodo.24153329"
-date-released: 2026-11-13
-license: "Apache-2.0"
 repository-code: "https://github.com/versorc/versorc-math"
-contact:
-  - name: "VersorC Systems"
-    email: "zeph.systems@proton.me"
+url: "https://github.com/versorc/versorc-math"
+doi: "10.5281/zenodo.24153329"
+license: "Apache-2.0"
+version: "0.2.0"
+date-released: "2026-11-28"
 keywords:
-  - "geometric algebra"
-  - "clifford algebra"
-  - "versor"
-  - "projective geometric algebra"
-  - "conformal geometric algebra"
-  - "spacetime algebra"
-  - "spinors"
-  - "quantization"
-  - "hadamard transform"
-  - "rust"
-  - "python"
+  - geometric-algebra
+  - clifford-algebra
+  - simd
+  - avx2
+  - vulkan
+  - fixed-point
+  - data-oriented-design
+  - quantization

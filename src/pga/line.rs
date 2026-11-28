@@ -12,7 +12,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 /// Plücker condition: vx*mx + vy*my + vz*mz = 0.
 #[repr(C, align(32))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "vulkan", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct PgaLine {
     pub vx: f32, // Direction x
     pub vy: f32, // Direction y

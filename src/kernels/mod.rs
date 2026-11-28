@@ -8,9 +8,19 @@
 // ============================================================================
 
 pub mod clifford_3bit_avx2;
+pub mod vrc_line64;
+pub mod vrc_line64_ops;
+pub mod vrc_subkernels;
 
 pub use clifford_3bit_avx2::{
     dot_clifford_3bit_cache_line_avx2, dot_clifford_3bit_word_avx2, matvec_clifford_3bit_avx2,
     matvec_clifford_3bit_bytes_prerotated_avx2, matvec_clifford_3bit_prerotated_avx2,
     matvec_clifford_3bit_with_scratch_avx2,
 };
+pub use vrc_line64::{
+    VrcLine64, VrcRotor2DBatch8, VrcRotor3DBatch8, VrcUnitBlade64, VrcVec3Batch8, Q2_30_HALF,
+    Q2_30_ONE, VRC_META_ANOMALY_MASK, VRC_META_NORM_DRIFT_WARN, VRC_META_PRECISION_DROP,
+    VRC_META_SATURATED, VRC_META_UNIT, VRC_META_ZERO,
+};
+pub use vrc_line64_ops::VRC_META_DOMAIN_ERR;
+pub use vrc_subkernels::{VrcBlock64, VrcQuire64};

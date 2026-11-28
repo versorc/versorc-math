@@ -1,15 +1,15 @@
 [package]
 name = "versorc-math"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
 authors = ["The VersorC Project Contributors <zeph.systems@proton.me>"]
-description = "Low-level Clifford Geometric Algebra, Versor Operators, and High-Dimensional Matrix Reductions"
+description = "Low-level Clifford Geometric Algebra, 64-byte DOP Versor Kernels, and High-Dimensional Matrix Reductions"
 license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/versorc/versorc-math"
 documentation = "https://docs.rs/versorc-math"
-keywords = ["geometric-algebra", "clifford", "versor", "quaternion", "math"]
+keywords = ["geometric-algebra", "clifford", "simd", "vulkan", "fixed-point"]
 categories = ["mathematics", "science"]
 exclude = [
     "literature/*",
@@ -32,9 +32,40 @@ bytemuck = { version = "1.18", features = ["derive"], optional = true }
 pyo3 = { version = "0.26", features = ["extension-module"], optional = true }
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+wide = "0.7"
+glam = "0.29"
+nalgebra = "0.33"
+proptest = "1.5"
+
+[[bench]]
+name = "throughput_vs_ieee"
+harness = false
+
+[[bench]]
+name = "roof_memory_sweep"
+harness = false
+
+[[bench]]
+name = "instructions_cost"
+harness = false
+
+[[bench]]
+name = "vulkan_vrc_vs_ieee"
+harness = false
+required-features = ["vulkan"]
+
+[[bench]]
+name = "vrc_ops_catalog"
+harness = false
+
+[[bench]]
+name = "vrc_subkernels_bench"
+harness = false
 
 [features]
 default = []
 serde = ["dep:serde"]
-vulkan = ["dep:ash", "dep:bytemuck"]
+bytemuck = ["dep:bytemuck"]
+vulkan = ["dep:ash", "bytemuck"]
 python = ["dep:pyo3"]

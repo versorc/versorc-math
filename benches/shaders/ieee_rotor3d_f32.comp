@@ -1,0 +1,46 @@
+#version 450
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint iters;
+} pc;
+
+layout(std430, binding = 0) readonly buffer A_Rotor { vec4 a_rot[]; };
+layout(std430, binding = 1) readonly buffer B_Rotor { vec4 b_rot[]; };
+layout(std430, binding = 2) writeonly buffer C_Rotor { vec4 c_rot[]; };
+
+layout(std430, binding = 3) readonly buffer In_Vec { vec4 in_vec[]; };
+layout(std430, binding = 4) writeonly buffer Out_Vec { vec4 out_vec[]; };
+
+vec4 rotor_mul_f32(vec4 a, vec4 b) {
+    return vec4(
+        a.x * b.x - a.y * b.y - a.z * b.z - a.w * b.w,
+        a.x * b.y + a.y * b.x + a.z * b.w - a.w * b.z,
+        a.x * b.z - a.y * b.w + a.z * b.x + a.w * b.y,
+        a.x * b.w + a.y * b.z - a.z * b.y + a.w * b.x
+    );
+}
+
+vec3 rotor_sandwich_f32(vec4 r, vec3 v) {
+    vec3 q = r.yzw;
+    vec3 t = 2.0 * cross(q, v);
+    return v + r.x * t + cross(q, t);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    vec4 acc_r = a_rot[i];
+    vec4 rhs_r = b_rot[i];
+    vec3 v = in_vec[i].xyz;
+
+    for (uint k = 0u; k < pc.iters; ++k) {
+        acc_r = rotor_mul_f32(acc_r, rhs_r);
+        v = rotor_sandwich_f32(acc_r, v);
+    }
+
+    c_rot[i] = acc_r;
+    out_vec[i] = vec4(v, 0.0);
+}
