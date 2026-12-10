@@ -31,7 +31,8 @@ explanations/
 ├── 06_clifford_3bit_turboquant_specification.md              # Hardware 64-Byte Cache Line Packing & Lloyd-Max Centroids
 ├── 07_specialized_hardware_kernels_and_design.md             # AVX2/AVX-512 vpermps Streaming and Vulkan Compute Shaders
 ├── 08_canonical_literature_and_theoretical_foundations.md    # Exhaustive Academic Bibliography, Theorems & Primary Sources
-└── 09_mopac_rs_versor_crossover.md                           # Cl(3,0) Rotor Basis Crossover with MOPAC-RS & Fortran Benchmarks
+├── 09_mopac_rs_versor_crossover.md                           # Cl(3,0) Rotor Basis Crossover with MOPAC-RS & Fortran Benchmarks
+└── 10_hyperbolic_sp2_mvp.md                                  # Hyperbolic Pruning Negative Result & O(N) BCSR SP2 Solver Promotion
 ```
 
 ---
@@ -65,6 +66,10 @@ explanations/
 │   │   └── mod.rs         # Hyperbolic geometry in Poincare Ball B^d
 │   ├── quantization/
 │   │   └── clifford_3bit.rs # Cache-line aligned 3-bit TurboQuant
+│   ├── sp2/
+│   │   ├── mod.rs           # Reexports for O(N) block-sparse Niklasson SP2
+│   │   ├── bcsr.rs          # 64-byte aligned BCSR blocks & Gustavson SpGEMM (AVX2/FMA *_auto)
+│   │   └── sp2.rs           # Gershgorin spectral rescaling & dynamic norm-pruning SP2
 │   └── reduction/
 │       ├── mod.rs
 │       └── cartan_dieudonne.rs # Orthogonal matrix factorizer into 1-versores
