@@ -16,3 +16,5 @@ dist/
 .venv/
 uv.lock
 .pytest_cache/
+*.sp2bin
+/data/sp2_oracles/

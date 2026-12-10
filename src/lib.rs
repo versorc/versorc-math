@@ -23,6 +23,7 @@ pub mod rotor_basis;
 #[cfg(feature = "serde")]
 pub mod serde_interop;
 pub mod signature;
+pub mod sp2;
 pub mod sta;
 pub mod versor;
 
@@ -48,6 +49,7 @@ pub use signature::{
     MetricSignature, SignatureCGA3D, SignatureEuclidean2D, SignatureEuclidean3D,
     SignatureHamilton2D, SignatureMinkowski, SignaturePGA3D,
 };
+pub use sp2::*;
 pub use sta::*;
 pub use versor::{
     DualQuaternion, DyadicWalshVersor, HouseholderChain, HouseholderVersor, PlanarRotor,
@@ -71,6 +73,7 @@ pub mod prelude {
     pub use crate::reduction::*;
     pub use crate::rotor_basis::*;
     pub use crate::signature::*;
+    pub use crate::sp2::*;
     pub use crate::sta::*;
     pub use crate::versor::*;
 }

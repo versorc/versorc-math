@@ -18,6 +18,8 @@ exclude = [
     "explanations/*",
     "examples/plots/*",
     "issues/*",
+    "data/*",
+    "*.sp2bin",
     "*.djvu",
     "*.pdf",
 ]
@@ -38,6 +40,7 @@ rand_core = { version = "0.6", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }
+faer = { version = "0.24", default-features = false, features = ["std", "rayon", "linalg"] }
 wide = "0.7"
 glam = "0.29"
 nalgebra = "0.33"
@@ -68,6 +71,12 @@ harness = false
 name = "vrc_subkernels_bench"
 harness = false
 
+[[bench]]
+name = "sp2_scaling"
+harness = false
+
+[[test]]
+name = "test_sp2_audit"
 
 [features]
 default = []
