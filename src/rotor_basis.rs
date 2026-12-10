@@ -231,15 +231,18 @@ impl Cl3Rotor {
         let ux = dx * inv_r;
         let uy = dy * inv_r;
         let uz = dz * inv_r;
-        if uz >= -0.999_999_999_999_99 {
-            let inv_1puz = 1.0 / (1.0 + uz);
+        let use_alt = uz < -0.5;
+        let num = if use_alt { 1.0 - uz } else { 1.0 };
+        let den = if use_alt { ux * ux + uy * uy } else { 1.0 + uz };
+        if den >= 1e-28 {
+            let inv_1puz = num / den;
             let xy = -ux * uy * inv_1puz;
             let e1 = [1.0 - ux * ux * inv_1puz, xy, -ux];
             let e2 = [xy, 1.0 - uy * uy * inv_1puz, -uy];
             let e3 = [ux, uy, uz];
             [e3, e1, e2]
         } else {
-            // Smooth antiparallel fallback R = e_31
+            // Smooth antiparallel fallback R = e_31 (only for exact |u_xy| < 1e-14)
             [[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
         }
     }
@@ -253,15 +256,18 @@ impl Cl3Rotor {
         let ux = dx * inv_r;
         let uy = dy * inv_r;
         let uz = dz * inv_r;
-        if uz >= -0.999_999_999_999_99 {
-            let inv_1puz = 1.0 / (1.0 + uz);
+        let use_alt = uz < -0.5;
+        let num = if use_alt { 1.0 - uz } else { 1.0 };
+        let den = if use_alt { ux * ux + uy * uy } else { 1.0 + uz };
+        if den >= 1e-28 {
+            let inv_1puz = num / den;
             let xy = -ux * uy * inv_1puz;
             let e1 = [1.0 - ux * ux * inv_1puz, xy, -ux];
             let e2 = [xy, 1.0 - uy * uy * inv_1puz, -uy];
             let e3 = [ux, uy, uz];
             [e3, e1, e2]
         } else {
-            // Smooth antiparallel fallback R = e_31
+            // Smooth antiparallel fallback R = e_31 (only for exact |u_xy| < 1e-14)
             [[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
         }
     }
