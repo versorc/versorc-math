@@ -13,8 +13,11 @@ pub mod vrc_line64_ops;
 pub mod vrc_subkernels;
 
 pub use clifford_3bit_avx2::{
-    dot_clifford_3bit_cache_line_avx2, dot_clifford_3bit_word_avx2, matvec_clifford_3bit_avx2,
-    matvec_clifford_3bit_bytes_prerotated_avx2, matvec_clifford_3bit_prerotated_avx2,
+    dot_clifford_3bit_cache_line_auto, dot_clifford_3bit_cache_line_avx2,
+    dot_clifford_3bit_word_auto, dot_clifford_3bit_word_avx2, matvec_clifford_3bit_auto,
+    matvec_clifford_3bit_avx2, matvec_clifford_3bit_bytes_prerotated_auto,
+    matvec_clifford_3bit_bytes_prerotated_avx2, matvec_clifford_3bit_prerotated_auto,
+    matvec_clifford_3bit_prerotated_avx2, matvec_clifford_3bit_with_scratch_auto,
     matvec_clifford_3bit_with_scratch_avx2,
 };
 pub use vrc_line64::{
@@ -24,3 +27,29 @@ pub use vrc_line64::{
 };
 pub use vrc_line64_ops::VRC_META_DOMAIN_ERR;
 pub use vrc_subkernels::{VrcBlock64, VrcQuire64};
+
+/// Returns `true` if the host CPU supports AVX2 integer/float vector instructions at runtime.
+#[inline]
+pub fn cpu_supports_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Returns `true` if the host CPU supports both AVX2 and FMA instructions at runtime.
+#[inline]
+pub fn cpu_supports_avx2_fma() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}

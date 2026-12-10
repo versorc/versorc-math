@@ -9,6 +9,7 @@
 
 /// Continuous Cayley-Klein metric space parametrized by curvature constant tau.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CayleyKleinSpace {
     /// Curvature parameter:
     /// - tau < 0: Hyperbolic space (kappa = tau, Poincare ball with r_max = 1 / sqrt(|tau|))

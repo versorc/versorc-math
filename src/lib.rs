@@ -3,6 +3,8 @@
 // License: Apache-2.0
 // ============================================================================
 
+#[cfg(feature = "audit")]
+pub mod audit;
 pub mod blade;
 pub mod cayley_klein;
 pub mod cga;
@@ -17,6 +19,9 @@ pub mod poincare;
 pub mod python;
 pub mod quantization;
 pub mod reduction;
+pub mod rotor_basis;
+#[cfg(feature = "serde")]
+pub mod serde_interop;
 pub mod signature;
 pub mod sta;
 pub mod versor;
@@ -38,6 +43,7 @@ pub use pga::*;
 pub use poincare::{CayleyKleinSpace, PoincarePoint};
 pub use quantization::*;
 pub use reduction::CartanDieudonneDecomposer;
+pub use rotor_basis::*;
 pub use signature::{
     MetricSignature, SignatureCGA3D, SignatureEuclidean2D, SignatureEuclidean3D,
     SignatureHamilton2D, SignatureMinkowski, SignaturePGA3D,
@@ -63,6 +69,7 @@ pub mod prelude {
     pub use crate::poincare::*;
     pub use crate::quantization::*;
     pub use crate::reduction::*;
+    pub use crate::rotor_basis::*;
     pub use crate::signature::*;
     pub use crate::sta::*;
     pub use crate::versor::*;

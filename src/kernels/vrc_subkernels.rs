@@ -30,6 +30,7 @@ use super::vrc_line64::{
 /// - `active_lanes: u32`( 4 B, offset 60..63): number of populated lanes (`0..=14`)
 #[repr(C, align(64))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcBlock64 {
     pub lanes: [i32; 14],
     pub block_scale: i16,
@@ -227,6 +228,7 @@ impl VrcBlock64 {
 /// - `blade: u8`       ( 1 B, offset 63): accumulated blade tag
 #[repr(C, align(64))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcQuire64 {
     pub words: [u64; 7],
     pub count: u32,

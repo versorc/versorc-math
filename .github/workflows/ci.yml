@@ -122,7 +122,9 @@ jobs:
           targets: x86_64-unknown-linux-gnu
 
       - name: Run CPU & SIMD unit and integration tests
-        run: cargo test --locked --no-default-features --verbose
+        run: |
+          cargo test --locked --no-default-features --verbose
+          cargo test --locked --features serde --test test_issue_regressions --verbose
 
       - name: Compile Vulkan compute integration tests
         run: cargo test --locked --features vulkan --no-run

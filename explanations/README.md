@@ -30,7 +30,8 @@ explanations/
 ├── 05_verification_and_ground_truth_test_battery.md          # Ground-Truth Fixtures, Algebraic Invariants & Tolerances
 ├── 06_clifford_3bit_turboquant_specification.md              # Hardware 64-Byte Cache Line Packing & Lloyd-Max Centroids
 ├── 07_specialized_hardware_kernels_and_design.md             # AVX2/AVX-512 vpermps Streaming and Vulkan Compute Shaders
-└── 08_canonical_literature_and_theoretical_foundations.md    # Exhaustive Academic Bibliography, Theorems & Primary Sources
+├── 08_canonical_literature_and_theoretical_foundations.md    # Exhaustive Academic Bibliography, Theorems & Primary Sources
+└── 09_mopac_rs_versor_crossover.md                           # Cl(3,0) Rotor Basis Crossover with MOPAC-RS & Fortran Benchmarks
 ```
 
 ---

@@ -35,6 +35,7 @@ pub const Q2_30_HALF: u64 = 1u64 << 29;
 /// Single 64-byte L1 cache-line Structure-of-Arrays block holding 8 Clifford blades.
 #[repr(C, align(64))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcLine64 {
     /// Power-of-two logarithmic scale anchor per lane (16 B).
     pub scales: [i16; 8],
@@ -788,6 +789,7 @@ impl VrcLine64 {
 /// multiplicative / SWAR domain without ever triggering arbitrary-scale alignment.
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcUnitBlade64(pub VrcLine64);
 
 impl VrcUnitBlade64 {
@@ -824,6 +826,7 @@ impl VrcUnitBlade64 {
 /// in pure SoA layout (256 bytes total = 32 bytes/rotor = 4 L1 cache lines).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcRotor3DBatch8 {
     pub w: VrcLine64,
     pub x: VrcLine64,
@@ -1321,6 +1324,7 @@ impl VrcRotor3DBatch8 {
 /// Three `VrcLine64` blocks representing 8 3D vectors `v_k = x_k e1 + y_k e2 + z_k e3` in SoA layout (192 B).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcVec3Batch8 {
     pub x: VrcLine64,
     pub y: VrcLine64,
@@ -1417,6 +1421,7 @@ fn store_signed_lane(line: &mut VrcLine64, idx: usize, basis: u8, val: i64) {
 /// Used to evaluate non-trivial iterative rotation composition (arbitrary angle `theta`)
 /// against IEEE 754 `f32`/`f64` rotors without cherry-picking power-of-two unit blades.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VrcRotor2DBatch8 {
     /// Scalar (`cos(theta/2)`) lanes stored in Q2.30 with sign in `blades[i] & 0x80`.
     pub cos_line: VrcLine64,

@@ -625,3 +625,256 @@ impl CgaConformalMotor {
         CgaPoint::point(x, y, z)
     }
 }
+
+// ============================================================================
+// DOUBLE-PRECISION Cl(4, 1) CONFORMAL PRIMITIVES FOR QUANTUM CAVITIES (COSMO)
+// ============================================================================
+
+/// 5D Conformal Point in $\mathcal{Cl}(4,1)$ in double precision (`f64`):
+/// $P = \mathbf{x} + \frac{1}{2}\|\mathbf{x}\|^2 n_\infty + n_o$.
+#[repr(C, align(32))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CgaPoint64 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub ni: f64, // 0.5 * (x^2 + y^2 + z^2) when normalized (no = 1.0)
+}
+
+impl CgaPoint64 {
+    /// Embeds a 3D Euclidean point `(x, y, z)` into $\mathcal{Cl}(4,1)$ with `no = 1.0`.
+    #[inline(always)]
+    pub fn from_euclidean(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x,
+            y,
+            z,
+            ni: 0.5 * (x * x + y * y + z * z),
+        }
+    }
+
+    /// Conformal inner product with a normalized sphere $S$:
+    /// $P \cdot S = x c_x + y c_y + z c_z - (P_{n_\infty} + S_{n_\infty}) = \frac{1}{2}(R^2 - \|\mathbf{x} - \mathbf{c}\|^2)$.
+    #[inline(always)]
+    pub fn inner_sphere(&self, s: &CgaSphere64) -> f64 {
+        (self.x * s.cx + self.y * s.cy + self.z * s.cz) - (self.ni + s.ni)
+    }
+
+    /// Reflects this conformal point across `sphere` via the 1-versor sandwich
+    /// $P' = -S P S / (S \cdot S)$ without trigonometry.
+    #[inline]
+    pub fn invert_in_sphere(&self, s: &CgaSphere64) -> Self {
+        let s_dot_s = s.radius_sq;
+        if s_dot_s.abs() < 1e-24 {
+            return *self;
+        }
+        let s_dot_p = self.inner_sphere(s);
+        // -S P S = (S . S) P - 2 (S . P) S
+        let two_sp = 2.0 * s_dot_p;
+        let res_no = s_dot_s - two_sp;
+        if res_no.abs() < 1e-18 * s_dot_s.max(1.0) {
+            return *self;
+        }
+        let inv_no = 1.0 / res_no;
+        Self {
+            x: (s_dot_s * self.x - two_sp * s.cx) * inv_no,
+            y: (s_dot_s * self.y - two_sp * s.cy) * inv_no,
+            z: (s_dot_s * self.z - two_sp * s.cz) * inv_no,
+            ni: (s_dot_s * self.ni - two_sp * s.ni) * inv_no,
+        }
+    }
+}
+
+/// Dual 1-vector Sphere in $\mathcal{Cl}(4,1)$ in double precision (`f64`):
+/// $S = \mathbf{c} + \frac{1}{2}(\|\mathbf{c}\|^2 - R^2) n_\infty + n_o$,
+/// with $S \cdot S = R^2$.
+#[repr(C, align(32))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CgaSphere64 {
+    pub cx: f64,
+    pub cy: f64,
+    pub cz: f64,
+    pub ni: f64,
+    pub radius_sq: f64,
+}
+
+/// Intersection circle $C^* = S_1^* \wedge S_2^*$ of two overlapping spheres in $\mathcal{Cl}(4,1)$.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CgaCircle64 {
+    /// Center of the intersection circle in $\mathbb{R}^3$.
+    pub center: [f64; 3],
+    /// Unit normal vector pointing from sphere 1 center toward sphere 2 center.
+    pub normal: [f64; 3],
+    /// Squared radius $h^2$ of the intersection circle.
+    pub radius_sq: f64,
+    /// Inter-center distance $d = \|\mathbf{c}_2 - \mathbf{c}_1\|$.
+    pub dist: f64,
+}
+
+impl CgaCircle64 {
+    /// Intersects this dual circle $C^* = S_1^* \wedge S_2^*$ with a third sphere $S_3$.
+    ///
+    /// Returns `(Some([p_minus, p_plus]), overlaps_interior)` when real intersection points exist
+    /// (including tangent spheres within numerical tolerance `beta2 >= -1e-14 * radius_sq`).
+    /// `overlaps_interior` is `true` iff any part of the circle lies inside $S_3$ (including
+    /// when $S_3$ completely engulfs the circle, even if no boundary intersection points exist).
+    #[inline]
+    pub fn intersect_sphere_with_status(
+        &self,
+        s3: &CgaSphere64,
+    ) -> (Option<[CgaPoint64; 2]>, bool) {
+        let n1 = self.normal;
+        let vx = s3.cx - self.center[0];
+        let vy = s3.cy - self.center[1];
+        let vz = s3.cz - self.center[2];
+        let v_dot_n = vx * n1[0] + vy * n1[1] + vz * n1[2];
+
+        // In-plane component u = v - (v . n1) n1
+        let ux = vx - v_dot_n * n1[0];
+        let uy = vy - v_dot_n * n1[1];
+        let uz = vz - v_dot_n * n1[2];
+        let u2 = ux * ux + uy * uy + uz * uz;
+        if u2 < 1e-24 {
+            // Collinear centers: entire circle has constant squared distance radius_sq + v_dot_n^2 to s3.
+            let engulfed = (self.radius_sq + v_dot_n * v_dot_n) < s3.radius_sq;
+            return (None, engulfed);
+        }
+
+        let u_len = u2.sqrt();
+        let inv_u = 1.0 / u_len;
+        let u_hat = [ux * inv_u, uy * inv_u, uz * inv_u];
+        let alpha = 0.5 * (self.radius_sq + u2 + v_dot_n * v_dot_n - s3.radius_sq) * inv_u;
+        let h = self.radius_sq.sqrt();
+        let overlaps_interior = alpha < h;
+
+        let beta2 = self.radius_sq - alpha * alpha;
+        if beta2 < -1e-14 * self.radius_sq {
+            return (None, overlaps_interior);
+        }
+        let beta = beta2.max(0.0).sqrt();
+
+        // Orthogonal in-plane tangent w = n1 x u_hat
+        let w = [
+            n1[1] * u_hat[2] - n1[2] * u_hat[1],
+            n1[2] * u_hat[0] - n1[0] * u_hat[2],
+            n1[0] * u_hat[1] - n1[1] * u_hat[0],
+        ];
+        let base = [
+            self.center[0] + alpha * u_hat[0],
+            self.center[1] + alpha * u_hat[1],
+            self.center[2] + alpha * u_hat[2],
+        ];
+        let p_minus = CgaPoint64::from_euclidean(
+            base[0] - beta * w[0],
+            base[1] - beta * w[1],
+            base[2] - beta * w[2],
+        );
+        let p_plus = CgaPoint64::from_euclidean(
+            base[0] + beta * w[0],
+            base[1] + beta * w[1],
+            base[2] + beta * w[2],
+        );
+        (Some([p_minus, p_plus]), overlaps_interior)
+    }
+}
+
+impl CgaSphere64 {
+    /// Embeds a sphere with center `(cx, cy, cz)` and radius `r` into $\mathcal{Cl}(4,1)$.
+    #[inline(always)]
+    pub fn new(cx: f64, cy: f64, cz: f64, r: f64) -> Self {
+        let c2 = cx * cx + cy * cy + cz * cz;
+        let r2 = r * r;
+        Self {
+            cx,
+            cy,
+            cz,
+            ni: 0.5 * (c2 - r2),
+            radius_sq: r2,
+        }
+    }
+
+    /// Zero-`sqrt` point-in-sphere containment test:
+    /// returns `true` iff $\|\mathbf{x} - \mathbf{c}\|^2 < R^2 \iff P \cdot S > 0$.
+    #[inline(always)]
+    pub fn contains_point(&self, p: &CgaPoint64) -> bool {
+        p.inner_sphere(self) > 0.0
+    }
+
+    /// Conformal inner product $S_1 \cdot S_2 = \mathbf{c}_1\cdot\mathbf{c}_2 - (S_{1,n_\infty} + S_{2,n_\infty})
+    /// = \frac{1}{2}(R_1^2 + R_2^2 - \|\mathbf{c}_1 - \mathbf{c}_2\|^2)$.
+    #[inline(always)]
+    pub fn inner_product(&self, other: &Self) -> f64 {
+        (self.cx * other.cx + self.cy * other.cy + self.cz * other.cz) - (self.ni + other.ni)
+    }
+
+    /// Computes the dual 2-blade intersection circle $C^* = S_1^* \wedge S_2^*$ cleanly
+    /// via the radical plane $\Pi_{12} = S_1 - S_2$ without spherical trigonometry.
+    ///
+    /// Returns `None` if the spheres are disjoint, concentric, or one is strictly contained inside the other.
+    #[inline]
+    pub fn intersect_sphere(&self, other: &Self) -> Option<CgaCircle64> {
+        let dx = other.cx - self.cx;
+        let dy = other.cy - self.cy;
+        let dz = other.cz - self.cz;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 < 1e-24 {
+            return None;
+        }
+        let d = d2.sqrt();
+        // From CGA inner product: R1^2 - R2^2 + d^2 = 2 * d * t_1
+        let t = 0.5 * (self.radius_sq - other.radius_sq + d2) / d2;
+        let h2 = self.radius_sq - t * t * d2;
+        if h2 <= 0.0 {
+            return None;
+        }
+        let inv_d = 1.0 / d;
+        Some(CgaCircle64 {
+            center: [self.cx + t * dx, self.cy + t * dy, self.cz + t * dz],
+            normal: [dx * inv_d, dy * inv_d, dz * inv_d],
+            radius_sq: h2,
+            dist: d,
+        })
+    }
+
+    /// Algebraic 3-sphere intersection point-pair $P_\pm = S_1^* \wedge S_2^* \wedge S_3^*$
+    /// via radical-plane intersection without `cos`/`sin`/`acos`.
+    ///
+    /// Returns `Some([p_minus, p_plus])` if all three spheres intersect at two real points.
+    #[inline]
+    pub fn intersect_three_spheres(s1: &Self, s2: &Self, s3: &Self) -> Option<[CgaPoint64; 2]> {
+        s1.intersect_sphere(s2)?.intersect_sphere_with_status(s3).0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cga64_sphere_containment_inversion_and_3sphere_meet() {
+        let s1 = CgaSphere64::new(0.0, 0.0, 0.0, 2.0);
+        let s2 = CgaSphere64::new(2.2, 0.0, 0.0, 1.8);
+        let s3 = CgaSphere64::new(1.0, 1.9, 0.0, 1.7);
+
+        let p_in = CgaPoint64::from_euclidean(0.5, 0.5, 0.5);
+        let p_out = CgaPoint64::from_euclidean(1.9, 1.9, 0.0);
+        assert!(s1.contains_point(&p_in));
+        assert!(!s1.contains_point(&p_out));
+
+        // Inversion in s1 maps exterior point inside s1 with r_inv = R^2 / r
+        let p_inv = p_out.invert_in_sphere(&s1);
+        assert!(s1.contains_point(&p_inv));
+        let r_out = (p_out.x * p_out.x + p_out.y * p_out.y).sqrt();
+        let r_inv = (p_inv.x * p_inv.x + p_inv.y * p_inv.y).sqrt();
+        assert!((r_out * r_inv - 4.0).abs() < 1e-13);
+
+        // 3-sphere meet points must lie exactly on all 3 spheres (P . S_k == 0)
+        let [pm, pp] =
+            CgaSphere64::intersect_three_spheres(&s1, &s2, &s3).expect("3 spheres must intersect");
+        for pt in [pm, pp] {
+            assert!(pt.inner_sphere(&s1).abs() < 1e-13);
+            assert!(pt.inner_sphere(&s2).abs() < 1e-13);
+            assert!(pt.inner_sphere(&s3).abs() < 1e-13);
+        }
+    }
+}

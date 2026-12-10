@@ -10,7 +10,7 @@
 // ============================================================================
 
 #[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::*;
+use core::arch::x86_64::*;
 
 use crate::quantization::clifford_3bit::{
     Clifford3BitCacheLine64, Clifford3BitWord64, LLOYD_MAX_3BIT_CENTROIDS,
@@ -93,6 +93,22 @@ pub fn dot_clifford_3bit_word_avx2(word: Clifford3BitWord64, x: &[f32; 16]) -> f
     word.dot_with_slice(x)
 }
 
+/// Safe runtime-dispatched dot product for a single 16-weight word against 16 activations.
+///
+/// Uses AVX2 + FMA when supported by the host CPU and falls back cleanly to scalar arithmetic
+/// on non-AVX2 hosts (such as Intel Bay Trail / Celeron N2830, ARM, or WASM).
+#[inline]
+pub fn dot_clifford_3bit_word_auto(word: Clifford3BitWord64, x: &[f32; 16]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA availability verified at runtime above.
+            return unsafe { dot_clifford_3bit_word_avx2(word, x) };
+        }
+    }
+    word.dot_with_slice(x)
+}
+
 /// Evaluates dot product of an entire 64-byte cache line (128 weights) using AVX2.
 ///
 /// # Safety
@@ -137,6 +153,22 @@ pub unsafe fn dot_clifford_3bit_cache_line_avx2(
 /// Fallback for non-x86_64 architectures.
 #[cfg(not(target_arch = "x86_64"))]
 pub fn dot_clifford_3bit_cache_line_avx2(line: &Clifford3BitCacheLine64, x: &[f32; 128]) -> f32 {
+    line.dot_128(x)
+}
+
+/// Safe runtime-dispatched dot product for an entire 64-byte cache line (128 weights).
+///
+/// Uses AVX2 + FMA when supported by the host CPU and falls back cleanly to scalar arithmetic
+/// on non-AVX2 hosts (such as Intel Bay Trail / Celeron N2830, ARM, or WASM).
+#[inline]
+pub fn dot_clifford_3bit_cache_line_auto(line: &Clifford3BitCacheLine64, x: &[f32; 128]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA availability verified at runtime above.
+            return unsafe { dot_clifford_3bit_cache_line_avx2(line, x) };
+        }
+    }
     line.dot_128(x)
 }
 
@@ -442,6 +474,57 @@ pub fn matvec_clifford_3bit_avx2(
     assert_eq!(cols % 128, 0);
     let mut scratch = vec![0.0f32; cols];
     matvec_clifford_3bit_with_scratch_avx2(cache_lines, rows, cols, x, out, versor, &mut scratch);
+}
+
+/// Safe runtime-dispatched fused MatVec over pre-rotated activations.
+#[inline]
+pub fn matvec_clifford_3bit_prerotated_auto(
+    cache_lines: &[Clifford3BitCacheLine64],
+    rows: usize,
+    cols: usize,
+    x_rot: &[f32],
+    out: &mut [f32],
+) {
+    matvec_clifford_3bit_prerotated_avx2(cache_lines, rows, cols, x_rot, out);
+}
+
+/// Safe runtime-dispatched fused MatVec over raw byte slices.
+#[inline]
+pub fn matvec_clifford_3bit_bytes_prerotated_auto(
+    bytes: &[u8],
+    rows: usize,
+    cols: usize,
+    x_rot: &[f32],
+    out: &mut [f32],
+) {
+    matvec_clifford_3bit_bytes_prerotated_avx2(bytes, rows, cols, x_rot, out);
+}
+
+/// Safe runtime-dispatched fused MatVec reusing a caller-supplied scratch buffer.
+#[inline]
+pub fn matvec_clifford_3bit_with_scratch_auto(
+    cache_lines: &[Clifford3BitCacheLine64],
+    rows: usize,
+    cols: usize,
+    x: &[f32],
+    out: &mut [f32],
+    versor: &DyadicWalshVersor,
+    scratch: &mut [f32],
+) {
+    matvec_clifford_3bit_with_scratch_avx2(cache_lines, rows, cols, x, out, versor, scratch);
+}
+
+/// Safe runtime-dispatched fused MatVec (FWHT + quantized dot product).
+#[inline]
+pub fn matvec_clifford_3bit_auto(
+    cache_lines: &[Clifford3BitCacheLine64],
+    rows: usize,
+    cols: usize,
+    x: &[f32],
+    out: &mut [f32],
+    versor: &DyadicWalshVersor,
+) {
+    matvec_clifford_3bit_avx2(cache_lines, rows, cols, x, out, versor);
 }
 
 /// Horizontal sum of 8 floats in an AVX2 register.
