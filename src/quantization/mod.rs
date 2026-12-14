@@ -23,4 +23,8 @@ pub use clifford_4bit_dp4a::{
     PreparedClifford4Input, CLIFFORD4_DP4A_PAIR_BYTES, CLIFFORD4_DP4A_PAIR_U32S,
     CLIFFORD4_DP4A_PAIR_WEIGHTS,
 };
-pub use turboquant::{TurboQuantBlock32, TurboQuantCacheLine64, TurboQuantTensor};
+pub use turboquant::{
+    KvQ8Block64, TurboQuantBlock32, TurboQuantBlock64, TurboQuantCacheLine64, TurboQuantTensor,
+    KV_Q8_64_BYTES, KV_Q8_64_ELEMS, KV_Q8_64_U32S, TURBOQUANT64_BYTES, TURBOQUANT64_ELEMS,
+    TURBOQUANT64_U32S,
+};

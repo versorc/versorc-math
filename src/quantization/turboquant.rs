@@ -307,3 +307,357 @@ impl TurboQuantTensor {
         }
     }
 }
+
+// ============================================================================
+// COMPACT ZERO-PADDING BIT-PLANAR TURBOQUANT64 (36 B / 64 = 4.50 BPW) & KV-Q8
+// Designed 1:1 for Vulkan 1.3 warp-32 `subgroupBallot` KV-Cache compression
+// (eliminates the 24-byte dead padding in `TurboQuantCacheLine64`).
+// ============================================================================
+
+use super::clifford_4bit_dp4a::{f16_to_f32, f32_to_f16};
+
+pub const TURBOQUANT64_ELEMS: usize = 64;
+pub const TURBOQUANT64_BYTES: usize = 36;
+pub const TURBOQUANT64_U32S: usize = 9;
+
+pub const KV_Q8_64_ELEMS: usize = 64;
+pub const KV_Q8_64_BYTES: usize = 68;
+pub const KV_Q8_64_U32S: usize = 17;
+
+/// Zero-padding bit-planar 64-element TurboQuant block (`36 bytes` = `9 x u32` = `4.5000 bpw`).
+///
+/// Reduces FP16 KV-Cache footprint and GDDR6 bandwidth by **3.56x (-71.9%)**:
+/// - 1 block (`36 B`) stores an entire `head_dim = 64` K or V head vector.
+/// - 2 blocks (`72 B`) store an entire `head_dim = 128` K or V head vector (vs `256 B` FP16).
+/// - Bit-planar layout maps 1:1 to Vulkan `subgroupBallot` (4 instructions pack all 64 codes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct TurboQuantBlock64 {
+    /// Low 16 bits: IEEE-754 FP16 base Lloyd-Max scale `alpha1`.
+    /// High 16 bits: IEEE-754 FP16 QJL residual scale `alpha2`.
+    pub scales_f16: u32,
+    /// Bit 0 (LSB of 2-bit magnitude index `0..3`) for elems `[0..32]` and `[32..64]`.
+    pub bit0: [u32; 2],
+    /// Bit 1 (MSB of 2-bit magnitude index `0..3`) for elems `[0..32]` and `[32..64]`.
+    pub bit1: [u32; 2],
+    /// Base sign plane (`1` = negative, `0` = positive) for elems `[0..32]` and `[32..64]`.
+    pub sign_base: [u32; 2],
+    /// 1-bit QJL residual sign plane (`1` = `+alpha2`, `0` = `-alpha2`) for `[0..32]` and `[32..64]`.
+    pub res_signs: [u32; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<TurboQuantBlock64>() == TURBOQUANT64_BYTES);
+
+impl TurboQuantBlock64 {
+    /// Quantizes 64 rotated values into 36 bytes (`4.50 bpw`) via 3-bit Lloyd-Max + 1-bit QJL
+    /// with exact joint 2x2 Gram least-squares scale projection (`alpha1`, `alpha2`).
+    pub fn pack_64(vals: &[f32; 64]) -> Self {
+        let mut sum_sq = 0.0f32;
+        for &v in vals {
+            sum_sq += v * v;
+        }
+        let std_dev = (sum_sq / 64.0).sqrt();
+        if std_dev <= 1e-12 {
+            return Self::default();
+        }
+        let inv_std = 1.0 / std_dev;
+
+        let mut bit0 = [0u32; 2];
+        let mut bit1 = [0u32; 2];
+        let mut sign_base = [0u32; 2];
+        let mut res_signs = [0u32; 2];
+
+        let mut g11 = 0.0f32;
+        let mut g12 = 0.0f32;
+        let mut rhs1 = 0.0f32;
+        let mut rhs2 = 0.0f32;
+
+        for (i, &w) in vals.iter().enumerate() {
+            let half = i >> 5;
+            let bit = 1u32 << (i & 31);
+            let norm = w * inv_std;
+            let neg = norm < 0.0;
+            let a = norm.abs();
+            let mag = if a < LLOYD_MAX_3BIT_BOUNDS[0] {
+                0usize
+            } else if a < LLOYD_MAX_3BIT_BOUNDS[1] {
+                1usize
+            } else if a < LLOYD_MAX_3BIT_BOUNDS[2] {
+                2usize
+            } else {
+                3usize
+            };
+
+            if (mag & 1) != 0 {
+                bit0[half] |= bit;
+            }
+            if (mag & 2) != 0 {
+                bit1[half] |= bit;
+            }
+            if neg {
+                sign_base[half] |= bit;
+            }
+
+            let u = if neg {
+                -LLOYD_MAX_3BIT_CENTROIDS[mag]
+            } else {
+                LLOYD_MAX_3BIT_CENTROIDS[mag]
+            };
+            let residual = w - u * std_dev;
+            let v_s = if residual >= 0.0 {
+                res_signs[half] |= bit;
+                1.0f32
+            } else {
+                -1.0f32
+            };
+
+            g11 += u * u;
+            g12 += u * v_s;
+            rhs1 += w * u;
+            rhs2 += w * v_s;
+        }
+
+        let g22 = 64.0f32;
+        let det = g11 * g22 - g12 * g12;
+        let (alpha1, alpha2) = if det.abs() > 1e-12 {
+            (
+                (rhs1 * g22 - rhs2 * g12) / det,
+                (rhs2 * g11 - rhs1 * g12) / det,
+            )
+        } else {
+            (std_dev, 0.0)
+        };
+
+        let f0 = f32_to_f16(alpha1);
+        let f1 = f32_to_f16(alpha2);
+        Self {
+            scales_f16: (f0 as u32) | ((f1 as u32) << 16),
+            bit0,
+            bit1,
+            sign_base,
+            res_signs,
+        }
+    }
+
+    #[inline(always)]
+    pub fn alpha1(&self) -> f32 {
+        f16_to_f32((self.scales_f16 & 0xFFFF) as u16)
+    }
+
+    #[inline(always)]
+    pub fn alpha2(&self) -> f32 {
+        f16_to_f32((self.scales_f16 >> 16) as u16)
+    }
+
+    /// Unpacks all 64 reconstructed FP32 elements.
+    #[inline]
+    pub fn unpack_64(&self, out: &mut [f32; 64]) {
+        let a1 = self.alpha1();
+        let a2 = self.alpha2();
+        for half in 0..2 {
+            let b0 = self.bit0[half];
+            let b1 = self.bit1[half];
+            let sg = self.sign_base[half];
+            let rs = self.res_signs[half];
+            let base = half * 32;
+            for lane in 0..32 {
+                let mag = (((b1 >> lane) & 1) << 1) | ((b0 >> lane) & 1);
+                let c = LLOYD_MAX_3BIT_CENTROIDS[mag as usize];
+                let u = if ((sg >> lane) & 1) != 0 { -c } else { c };
+                let r = if ((rs >> lane) & 1) != 0 { 1.0 } else { -1.0 };
+                out[base + lane] = u * a1 + r * a2;
+            }
+        }
+    }
+
+    /// Direct unbiased dot product `<self, x>` in rotated coordinates.
+    #[inline]
+    pub fn dot_64(&self, x: &[f32; 64]) -> f32 {
+        let a1 = self.alpha1();
+        let a2 = self.alpha2();
+        let mut dot_base = 0.0f32;
+        let mut dot_res = 0.0f32;
+        for half in 0..2 {
+            let b0 = self.bit0[half];
+            let b1 = self.bit1[half];
+            let sg = self.sign_base[half];
+            let rs = self.res_signs[half];
+            let base = half * 32;
+            for lane in 0..32 {
+                let xv = x[base + lane];
+                let mag = (((b1 >> lane) & 1) << 1) | ((b0 >> lane) & 1);
+                let c = LLOYD_MAX_3BIT_CENTROIDS[mag as usize];
+                let u = if ((sg >> lane) & 1) != 0 { -c } else { c };
+                dot_base += u * xv;
+                dot_res += if ((rs >> lane) & 1) != 0 { xv } else { -xv };
+            }
+        }
+        dot_base * a1 + dot_res * a2
+    }
+
+    #[inline]
+    pub fn to_u32_words(&self) -> [u32; TURBOQUANT64_U32S] {
+        [
+            self.scales_f16,
+            self.bit0[0],
+            self.bit0[1],
+            self.bit1[0],
+            self.bit1[1],
+            self.sign_base[0],
+            self.sign_base[1],
+            self.res_signs[0],
+            self.res_signs[1],
+        ]
+    }
+
+    #[inline]
+    pub fn from_u32_words(w: &[u32; TURBOQUANT64_U32S]) -> Self {
+        Self {
+            scales_f16: w[0],
+            bit0: [w[1], w[2]],
+            bit1: [w[3], w[4]],
+            sign_base: [w[5], w[6]],
+            res_signs: [w[7], w[8]],
+        }
+    }
+}
+
+/// Symmetric Q8_0 64-element KV-Cache block (`68 bytes` = `17 x u32` = `8.50 bpw`, `-46.9%` vs FP16).
+/// Packed in native `i8x4` words directly consumable by Vulkan `dotPacked4x8EXT`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct KvQ8Block64 {
+    /// IEEE-754 FP32 scale (`max_abs / 127.0`) stored as raw bits for `Pod`/`Eq` safety.
+    pub scale_bits: u32,
+    /// 64 signed `i8` values packed as 16 x `i8x4` little-endian `u32` words.
+    pub q8_words: [u32; 16],
+}
+
+const _: () = assert!(std::mem::size_of::<KvQ8Block64>() == KV_Q8_64_BYTES);
+
+impl KvQ8Block64 {
+    pub fn pack_64(vals: &[f32; 64]) -> Self {
+        let mut max_abs = 0.0f32;
+        for &v in vals {
+            let a = v.abs();
+            if a > max_abs {
+                max_abs = a;
+            }
+        }
+        if max_abs <= 1e-12 {
+            return Self::default();
+        }
+        let scale = max_abs * (1.0 / 127.0);
+        let inv_scale = 127.0 / max_abs;
+        let mut q8_words = [0u32; 16];
+        for (j, slot) in q8_words.iter_mut().enumerate() {
+            let base = j * 4;
+            let b0 = (vals[base] * inv_scale).round().clamp(-127.0, 127.0) as i8 as u8;
+            let b1 = (vals[base + 1] * inv_scale).round().clamp(-127.0, 127.0) as i8 as u8;
+            let b2 = (vals[base + 2] * inv_scale).round().clamp(-127.0, 127.0) as i8 as u8;
+            let b3 = (vals[base + 3] * inv_scale).round().clamp(-127.0, 127.0) as i8 as u8;
+            *slot = u32::from_le_bytes([b0, b1, b2, b3]);
+        }
+        Self {
+            scale_bits: scale.to_bits(),
+            q8_words,
+        }
+    }
+
+    #[inline(always)]
+    pub fn scale(&self) -> f32 {
+        f32::from_bits(self.scale_bits)
+    }
+
+    #[inline]
+    pub fn unpack_64(&self, out: &mut [f32; 64]) {
+        let s = self.scale();
+        for (j, &word) in self.q8_words.iter().enumerate() {
+            let bytes = word.to_le_bytes();
+            let base = j * 4;
+            for k in 0..4 {
+                out[base + k] = (bytes[k] as i8 as f32) * s;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn dot_64(&self, x: &[f32; 64]) -> f32 {
+        let mut acc = 0.0f32;
+        for (j, &word) in self.q8_words.iter().enumerate() {
+            let bytes = word.to_le_bytes();
+            let base = j * 4;
+            for k in 0..4 {
+                acc += (bytes[k] as i8 as f32) * x[base + k];
+            }
+        }
+        acc * self.scale()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_turboquant64_and_kvq8_accuracy_and_zero_padding() {
+        assert_eq!(std::mem::size_of::<TurboQuantBlock64>(), 36);
+        assert_eq!(std::mem::size_of::<KvQ8Block64>(), 68);
+
+        let mut state: u64 = 0x1337_5645_5253_4F52;
+        let mut next_g = || -> f32 {
+            let mut s = 0.0f32;
+            for _ in 0..12 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                s += (state & 0xFFFF) as f32 / 65535.0;
+            }
+            s - 6.0
+        };
+
+        let mut k = [0.0f32; 64];
+        let mut q = [0.0f32; 64];
+        for i in 0..64 {
+            k[i] = next_g();
+            q[i] = next_g();
+        }
+        // Inject a strong channel outlier before rotation, then isotropize via DyadicWalshVersor
+        k[7] *= 12.0;
+        let versor = DyadicWalshVersor::new(64, 0x5645_5253_4F52_4331);
+        versor.apply_in_place(&mut k);
+        versor.apply_in_place(&mut q);
+
+        let tq = TurboQuantBlock64::pack_64(&k);
+        let q8 = KvQ8Block64::pack_64(&k);
+
+        let mut k_tq = [0.0f32; 64];
+        let mut k_q8 = [0.0f32; 64];
+        tq.unpack_64(&mut k_tq);
+        q8.unpack_64(&mut k_q8);
+
+        let cos = |a: &[f32; 64], b: &[f32; 64]| -> f64 {
+            let (mut d, mut n1, mut n2) = (0.0, 0.0, 0.0);
+            for i in 0..64 {
+                d += (a[i] as f64) * (b[i] as f64);
+                n1 += (a[i] as f64) * (a[i] as f64);
+                n2 += (b[i] as f64) * (b[i] as f64);
+            }
+            d / (n1.sqrt() * n2.sqrt())
+        };
+        let cos_tq = cos(&k, &k_tq);
+        let cos_q8 = cos(&k, &k_q8);
+        assert!(cos_tq > 0.990, "TurboQuantBlock64 cosine too low: {}", cos_tq);
+        assert!(cos_q8 > 0.9999, "KvQ8Block64 cosine too low: {}", cos_q8);
+
+        // Verify dot_64 matches unpacked dot product bit-closely
+        let dot_ref: f32 = k_tq.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
+        assert!((tq.dot_64(&q) - dot_ref).abs() < 1e-4);
+
+        // Verify word roundtrip
+        let words = tq.to_u32_words();
+        assert_eq!(TurboQuantBlock64::from_u32_words(&words), tq);
+    }
+}
