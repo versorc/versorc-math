@@ -375,6 +375,17 @@ $$\mathbf{W}_{\text{rot}} = \mathbf{W} \mathbf{H}_D, \quad \mathbf{x}_{\text{rot
 
 Because $\mathbf{H}_D \mathbf{H}_D^T = \mathbf{I}$, inner products are strictly preserved: $\langle \mathbf{W}_i, \mathbf{x} \rangle = \langle \mathbf{W}_i \mathbf{H}_D, \mathbf{x} \mathbf{H}_D \rangle$.
 
+### Geometric Quantization, Compressed KV-Cache & Context Extension APIs
+
+| Primitive | Module | Layout / Footprint | Mathematical Kernel & Use Case |
+| :--- | :--- | :---: | :--- |
+| **`Clifford4Dp4aPair128`** | `quantization::clifford_4bit_dp4a` | `68 B / 128w` (`4.25 bpw`) | Symmetric INT4 with FWHT rotation + `PreparedClifford4Input` for HW INT8 `DP4A` / AVX2 |
+| **`E8Dp4aPair128`** | `quantization::e8_dp4a` | `36 B / 128w` (`2.25 bpw`) | Conway–Sloane shifted $E_8$ lattice (`{-3,-1,+1,+3}`) with zero-LUT SWAR unpack; shares `PreparedClifford4Input` (`-47.1%` footprint vs Clifford4) |
+| **`KvQ8Block64`** | `quantization::turboquant` | `68 B / 64e` (`8.50 bpw`) | Zero-padding symmetric `Q8_0` KV-cache block (`cos > 0.9999`, `-46.9%` vs FP16) |
+| **`TurboQuantBlock64`** | `quantization::turboquant` | `36 B / 64e` (`4.50 bpw`) | 64-pt FWHT + 3-bit Lloyd–Max + 1-bit QJL residual (`-71.9%` vs FP16; operates directly in rotated attention space via $\mathbf{H}^T\mathbf{H}=\mathbf{I}$) |
+| **`PlanarSpinorBank::from_rope_yarn`** | `versor::planar_bank` | Even `rotary_dim` | YaRN NTK-by-parts frequency scaling (`apply_in_place_partial_neox`) for extended-context transformers |
+| **`VrcQuire64::dot_f32_exact` / `sum_f64_exact`** | `kernels::vrc_subkernels` | `64 B` (448-bit) | Bit-exact, cancellation-proof super-accumulator reductions for numerical auditing & reference checks |
+
 ### Silicon Benchmark (1408 × 2048 Expert Projection Layer)
 
 Single-threaded `--release` evaluation on `x86_64` AVX2 (`AMD Ryzen 7 170`, 50-iteration mean latency per 2,883,584-weight MoE projection):
