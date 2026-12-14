@@ -6,6 +6,7 @@
 pub mod clifford_3bit;
 pub mod clifford_3bit_g64;
 pub mod clifford_4bit_dp4a;
+pub mod e8_dp4a;
 pub mod turboquant;
 
 pub use clifford_3bit::{
@@ -22,6 +23,11 @@ pub use clifford_4bit_dp4a::{
     matvec_clifford4_dp4a_bytes_prerotated, matvec_clifford4_dp4a_prepared, Clifford4Dp4aPair128,
     PreparedClifford4Input, CLIFFORD4_DP4A_PAIR_BYTES, CLIFFORD4_DP4A_PAIR_U32S,
     CLIFFORD4_DP4A_PAIR_WEIGHTS,
+};
+pub use e8_dp4a::{
+    dot_row_e8_dp4a_prepared, matvec_e8_dp4a_bytes_prerotated, matvec_e8_dp4a_prepared,
+    swar_unpack_e8_i8x4, E8Dp4aPair128, E8_DP4A_GROUP_SIZE, E8_DP4A_PAIR_BYTES, E8_DP4A_PAIR_U32S,
+    E8_DP4A_PAIR_WEIGHTS,
 };
 pub use turboquant::{
     KvQ8Block64, TurboQuantBlock32, TurboQuantBlock64, TurboQuantCacheLine64, TurboQuantTensor,
