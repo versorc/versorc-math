@@ -369,6 +369,29 @@ impl VrcQuire64 {
         self.meta |= other.meta;
     }
 
+    /// Exact 448-bit cancellation-free dot product oracle over two `f32` slices.
+    /// Useful for auditing long-context FlashAttention / KV-Cache quantization drift without
+    /// IEEE-754 summation order artifacts.
+    #[inline]
+    pub fn dot_f32_exact(a: &[f32], b: &[f32]) -> f64 {
+        assert_eq!(a.len(), b.len(), "dot_f32_exact slice length mismatch");
+        let mut q = Self::new();
+        for (&av, &bv) in a.iter().zip(b.iter()) {
+            q.accumulate_f64((av as f64) * (bv as f64));
+        }
+        q.to_f64()
+    }
+
+    /// Exact 448-bit cancellation-free sum oracle over an `f64` slice.
+    #[inline]
+    pub fn sum_f64_exact(vals: &[f64]) -> f64 {
+        let mut q = Self::new();
+        for &v in vals {
+            q.accumulate_f64(v);
+        }
+        q.to_f64()
+    }
+
     /// Converts the exact 448-bit super-accumulator once at the end of a reduction to `f64`.
     #[inline]
     pub fn to_f64(&self) -> f64 {
