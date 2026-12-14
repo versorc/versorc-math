@@ -49,6 +49,63 @@ impl PlanarSpinorBank {
         Self::from_angles(&angles)
     }
 
+    /// Constructs a YaRN-scaled Geometric Spinor Bank (Peng et al. 2023) supporting context
+    /// extension (`scale_factor > 1.0`) and partial/half-RoPE (`rotary_dim <= head_dim`).
+    /// Smoothly blends high-frequency planes (NTK-by-parts unchanged) with low-frequency planes
+    /// (linearly interpolated by `1 / scale_factor`).
+    pub fn from_rope_yarn(
+        rotary_dim: usize,
+        position: usize,
+        freq_base: f32,
+        scale_factor: f32,
+        orig_max_pos: usize,
+        beta_fast: f32,
+        beta_slow: f32,
+    ) -> Self {
+        assert_eq!(
+            rotary_dim % 2,
+            0,
+            "Rotary dimension must be even for planar spinor bank"
+        );
+        if scale_factor <= 1.0 {
+            return Self::from_rope(rotary_dim, position, freq_base);
+        }
+        let num_planes = rotary_dim / 2;
+        let two_pi = core::f32::consts::TAU;
+        let orig_ctx = (orig_max_pos.max(1)) as f32;
+        let corr_dim = |n_rot: f32| -> f32 {
+            (rotary_dim as f32) * (orig_ctx / (n_rot * two_pi)).ln() / (2.0 * freq_base.ln())
+        };
+        let low = corr_dim(beta_fast).floor().max(0.0);
+        let high = corr_dim(beta_slow)
+            .ceil()
+            .min((num_planes.saturating_sub(1)) as f32);
+        let span = (high - low).max(1e-3);
+
+        let mut angles = Vec::with_capacity(num_planes);
+        for i in 0..num_planes {
+            let base_freq = 1.0 / freq_base.powf((2 * i) as f32 / rotary_dim as f32);
+            let ramp = (((i as f32) - low) / span).clamp(0.0, 1.0);
+            let inv_freq = (1.0 - ramp) * base_freq + ramp * (base_freq / scale_factor);
+            angles.push(position as f32 * inv_freq);
+        }
+        Self::from_angles(&angles)
+    }
+
+    /// Applies the 2-versor spinor bank in-place on the leading `self.dim` rotary coordinates
+    /// of a full head vector `x` (`x.len() >= self.dim`), leaving tail coordinates unrotated
+    /// (supports partial/half-RoPE models such as GLM/Ling-mini/DeepSeek-MLA).
+    #[inline]
+    pub fn apply_in_place_partial_neox(&self, x: &mut [f32]) {
+        assert!(
+            x.len() >= self.dim,
+            "Head slice length {} < rotary dim {}",
+            x.len(),
+            self.dim
+        );
+        self.apply_in_place_neox(&mut x[..self.dim]);
+    }
+
     /// Applies the 2-versor spinor bank in-place across all planes in O(N) FLOPs (LLaMA interleaved layout: [2i, 2i+1]).
     #[inline]
     pub fn apply_in_place(&self, x: &mut [f32]) {
