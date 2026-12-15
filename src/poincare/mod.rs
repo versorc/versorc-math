@@ -63,8 +63,15 @@ impl PoincarePoint {
     }
 
     /// Projects the point strictly inside ||x|| < 1 - EPSILON_BOUNDARY.
-    /// Handles `±inf` coordinates without creating `NaN` (`inf * 0.0`).
+    /// Sanitizes `NaN` coordinates to `0.0` and handles `±inf` coordinates without creating `NaN` (`inf * 0.0`).
     pub fn project_to_ball(&mut self) {
+        if self.coords.iter().any(|x| x.is_nan()) {
+            for x in &mut self.coords {
+                if x.is_nan() {
+                    *x = 0.0;
+                }
+            }
+        }
         let n_sq = self.norm_sq();
         if n_sq.is_infinite() {
             let has_inf = self.coords.iter().any(|x| x.is_infinite());

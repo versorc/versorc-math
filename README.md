@@ -32,6 +32,21 @@
 
 Released under the **Apache License 2.0**.
 
+### Architecture & Live Verification (`v0.2.1`)
+
+| 1. Mathematical Milestones | 2. Hardware Orchestration | 3. Empirical Verification |
+| :---: | :---: | :---: |
+| ![Mathematical Milestones](examples/plots/07_v0_2_1_math_milestones.png) | ![Hardware Orchestration](examples/plots/08_v0_2_1_hardware_orchestration.png) | ![Empirical Verification](examples/plots/09_v0_2_1_empirical_verification.png) |
+
+Reproduce all five `v0.2.1` pillars locally in under 5 seconds (zero GPU or external data required):
+
+```bash
+cargo run --release --example release_showcase
+cargo test --release --test test_mathematical_domain_audit -- --nocapture
+cargo test --release --features audit --test test_rotor_audit --test test_poincare_boundary_audit -- --nocapture
+cargo test --release --test test_sp2_audit -- --nocapture
+```
+
 ---
 
 ## Table of Contents
@@ -45,9 +60,10 @@ Released under the **Apache License 2.0**.
 8. [Integrating `versorc-math` as a Low-Level Mathematical Backend](#integrating-versorc-math-as-a-low-level-mathematical-backend)
 9. [Hardware & Microarchitectural Benchmarks](#hardware--microarchitectural-benchmarks)
 10. [Vulkan Compute Shaders](#vulkan-compute-shaders)
-11. [Collaboration & Contact](#collaboration--contact)
-12. [Citation](#citation)
-13. [License](#license)
+11. [Verification Scope & Domain Boundaries](#verification-scope--domain-boundaries)
+12. [Collaboration & Contact](#collaboration--contact)
+13. [Citation](#citation)
+14. [License](#license)
 
 ---
 
@@ -241,10 +257,10 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-versorc-math = "0.2.0"
+versorc-math = "0.2.1"
 
 # Optional features:
-# versorc-math = { version = "0.2.0", features = ["vulkan", "python", "bytemuck", "serde", "audit"] }
+# versorc-math = { version = "0.2.1", features = ["vulkan", "python", "bytemuck", "serde", "audit"] }
 ```
 
 Basic Rust example:
@@ -363,7 +379,7 @@ In addition to fixed-point DOP kernels and LLM quantization, `versorc-math` prov
 
 | Target Ecosystem | Integration Path | Key Primitive / ABI |
 | :--- | :--- | :--- |
-| **Rust Crates & Engines** | `versorc-math = "0.2.0"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `BcsrBlockMatrix`) |
+| **Rust Crates & Engines** | `versorc-math = "0.2.1"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `BcsrBlockMatrix`) |
 | **C / C++ / Simulators** | Shared/static library (`cdylib` / `staticlib`) + `cbindgen` | `VrcLine64`, `VrcRotor3DBatch8`, `VrcVec3Batch8` are `#[repr(C)]` (`align(64)`) for zero-copy FFI |
 | **Python / NumPy / PyTorch** | Native wheel via `pip install versorc-math` (PyO3 + Maturin) | Zero-copy PEP 3118 `VersorBufferF32` compatible with `numpy.asarray(...)` |
 | **Vulkan / GPU Pipelines** | `features = ["vulkan"]` or embedded SPIR-V binaries | Precompiled `.spv` compute kernels + `ash` dispatchers |
@@ -436,6 +452,27 @@ cargo test --features vulkan --test test_vulkan_compute -- --nocapture
 
 ---
 
+## Verification Scope & Domain Boundaries
+
+To maintain strict scientific transparency, `versorc-math` distinguishes explicitly between mathematical regimes that are empirically verified today and boundary regimes that remain outside current standalone test coverage:
+
+### Empirically Verified Domains (`v0.2.1`)
+- **Clifford Algebra Axioms & Signatures:** $\mathrm{Cl}(p,q,r)$ grade/sign identities, PGA rigid motors (including ideal points $w=0$), CGA $\mathrm{Cl}(4,1)$ sphere meets, STA Lounesto spinor classes, and Cayley–Klein dual reflections (`test_clifford_axioms`, `test_pga3d`, `test_cga3d`, `test_sta`, `test_cayley_klein_ga`).
+- **Full $S^2$ & Antiparallel South-Pole Singularity (`Cl3Rotor`):** Audited across Fibonacci $S^2$, logarithmic polar sweeps ($\theta = \pi - 10^{-k}$, $k=1..16$), `ChaCha8` random samples, and $L=1/L=2$ orthogonality against a 256-bit `dashu-float` oracle (`test_rotor_audit`: median `1 ULP`, max `6 ULPs`).
+- **Poincaré Ball Boundary ($\|x\| = 1 - 10^{-k}$, $k=1..7$):** Audited against a 256-bit `dashu-float` oracle (`test_poincare_boundary_audit`): geodesic distance `rel <= 4.96e-6` and Möbius addition `L2 <= 2.19e-6` up to `||x|| = 0.99999` (`k = 5`), safe `1 - 1e-5` clamp saturation for `k >= 6`, and finite `NaN`/`Inf` projection via `project_to_ball`.
+- **Fixed-Point Dynamic Range, Norm Drift & Cancellation (`VrcLine64` / `VrcQuire64`):** Audited across $2^{\pm 300}$, $10^6$ unrenormalized 3D rotations, Kahan/Rump cancellation (`[1e20, 1.0, 1e-6, -1e20]`), exact AVX2 vs. scalar parity, and 256-case `proptest` permutation invariance (`precision_audit`, `vrc_numpy_catalog_audit`, `test_avx2_kernels_differential`, `test_mathematical_domain_audit`).
+- **Lattice Geometry, Adversarial LLM Distributions & Post-Softmax Attention (`E8`, `A3`, `Clifford4`, `TurboQuant64`, `KvQ8`):** 240 $E_8$ roots, exact $O(1)$ $A_3 \cong D_3$ CVP, exhaustive 65,536-value `f32_to_f16` roundtrip, Laplace / `100x` massive-outlier / skewed / 95%-sparse distributions (`cos >= 0.994` for C4/TQ64, `>= 0.940` for E8), post-`softmax` KV-cache KL (`1.56e-3` TQ64, `6.39e-6` KvQ8, exact top-1), and 32-layer chained residual drift (`0.9957` C4, `0.9328` E8).
+- **Ultra-Long-Context YaRN (`1K -> 1M` Tokens) & Property-Based Edge Fuzzing:** `PlanarSpinorBank::from_rope_yarn` verified against an exact `f64` reference (`rel_L2 = 2.96e-6` at `1K`, `9.47e-5` at `32K`, `3.79e-4` at `128K`, `2.94e-3` at `1M`; `norm_err < 4e-8`, `tail_err = 0.0`), plus `1,024` randomized `proptest` cases across `Cl3Rotor`, `CgaSphere64` (including identical/concentric spheres), all quantization codecs, and `VrcQuire64` (`test_mathematical_domain_audit`).
+- **SP2 Gap-Boundary Sweep & Insulating Spectral Purification (`sp2`):** Verified against `faer` symmetric EVD across gaps `4.0 -> 0.05 eV` (`||P - P_faer||_F <= 3.48e-9`, `27` iters at `0.05 eV`), disconnected/repeated-eigenvalue blocks (`2.35e-11`), clean non-convergence reporting (`conv = false`, zero `NaN`) at exact zero-gap degeneracy (`0.00 eV`), synthetic $9\times 9$ $d$-orbital blocks (`test_sp2_audit`, `test_mathematical_domain_audit`), and converged `Ala4..Ala180` (`4,506` orbitals, `11.10x` speedup, $|\Delta E|/N_{\text{at}} \le 1.35\times 10^{-9}\text{ kcal/mol}$).
+
+### Known Out-of-Scope / Future Work (Tracked for `0.2.x` / `0.3.0`)
+- **Finite-Temperature / Metallic `sp2` Solver ($\Delta_{\text{HL}} = 0$):** Zero-gap / fractional-occupation metallic systems cleanly return `converged = false` for dense EVD fallback; finite-temperature Fermi–Dirac / TRS4 purification is not yet implemented.
+- **Full-Scale Real LLM Checkpoint Perplexity:** Standalone tests cover adversarial mathematical distributions, post-`softmax` attention KL, and 32-layer synthetic residual stacks, but not end-to-end WikiText/MMLU perplexity on multi-billion-parameter pretrained checkpoints (validated in downstream LLM runtimes).
+- **Breaking Geometric Conventions (`v0.3.0`):** Resolving the documented $2\times$ conformal factor jump at $|\tau| = 10^{-7}$ in `CayleyKleinSpace` and the plane-offset sign convention in `CgaCircle::from_sphere_plane_intersection` is deferred to `v0.3.0` to preserve `0.2.x` compatibility.
+- **Headless GPU Execution in CI:** GitHub Actions validates all 8 SPIR-V binaries with `spirv-val` and compiles `--features vulkan` tests (`--no-run`), while live Vulkan numerical parity runs locally on GPU hardware; software Vulkan CI execution via Mesa Lavapipe is planned.
+
+---
+
 ## Collaboration & Contact
 
 `versorc-math` is maintained as an open technical foundation under the Apache License 2.0. Bug reports, numerical edge cases, SIMD/Vulkan kernel improvements, and downstream integrations are welcome through [GitHub Issues](https://github.com/versorc/versorc-math/issues) and [Pull Requests](https://github.com/versorc/versorc-math/pulls).
@@ -454,7 +491,7 @@ If you utilize `versorc-math` in your research, academic publications, or open-s
   title        = {versorc-math: High-Performance Clifford Geometric Algebra and Versor Quantization Engine},
   year         = 2026,
   publisher    = {Zenodo},
-  version      = {0.2.0},
+  version      = {0.2.1},
   doi          = {10.5281/zenodo.24153329},
   url          = {https://github.com/versorc/versorc-math}
 }
