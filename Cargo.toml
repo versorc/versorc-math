@@ -32,7 +32,7 @@ crate-type = ["rlib", "cdylib"]
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"], optional = true }
 bytemuck = { version = "1.18", features = ["derive"], optional = true }
-pyo3 = { version = "0.26", features = ["extension-module"], optional = true }
+pyo3 = { version = "0.30", features = ["extension-module"], optional = true }
 dashu-base = { version = "0.4", optional = true }
 dashu-float = { version = "0.4", optional = true }
 rand_chacha = { version = "0.3", optional = true }
