@@ -383,16 +383,10 @@ pub fn dot_row_e8_dp4a_prepared(row_bytes: &[u8], prep: &PreparedClifford4Input)
         );
         let g0_idx = p * 2;
         let g1_idx = g0_idx + 1;
-        let a0 = dot_e8_group64_prepared_scalar(
-            &blk.g0_codes,
-            &prep.q8_lo[g0_idx],
-            &prep.q8_hi[g0_idx],
-        );
-        let a1 = dot_e8_group64_prepared_scalar(
-            &blk.g1_codes,
-            &prep.q8_lo[g1_idx],
-            &prep.q8_hi[g1_idx],
-        );
+        let a0 =
+            dot_e8_group64_prepared_scalar(&blk.g0_codes, &prep.q8_lo[g0_idx], &prep.q8_hi[g0_idx]);
+        let a1 =
+            dot_e8_group64_prepared_scalar(&blk.g1_codes, &prep.q8_lo[g1_idx], &prep.q8_hi[g1_idx]);
         sum += (a0 as f32) * (blk.scale0() * prep.scales[g0_idx])
             + (a1 as f32) * (blk.scale1() * prep.scales[g1_idx]);
     }

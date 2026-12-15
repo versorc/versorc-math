@@ -649,7 +649,11 @@ mod tests {
         };
         let cos_tq = cos(&k, &k_tq);
         let cos_q8 = cos(&k, &k_q8);
-        assert!(cos_tq > 0.990, "TurboQuantBlock64 cosine too low: {}", cos_tq);
+        assert!(
+            cos_tq > 0.990,
+            "TurboQuantBlock64 cosine too low: {}",
+            cos_tq
+        );
         assert!(cos_q8 > 0.9999, "KvQ8Block64 cosine too low: {}", cos_q8);
 
         // Verify dot_64 matches unpacked dot product bit-closely
