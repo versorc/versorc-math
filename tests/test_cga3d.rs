@@ -197,3 +197,40 @@ fn test_cga_sphere_inversion_scaling_invariance_and_duality() {
     assert!((reflected[1] - 2.0).abs() < 1e-5);
     assert!((reflected[2] - (-1.0)).abs() < 1e-5);
 }
+
+#[test]
+fn test_cga64_double_precision_spheres_circles_and_edge_cases() {
+    let s1 = CgaSphere64::new(0.0, 0.0, 0.0, 2.0);
+    let s2 = CgaSphere64::new(2.0, 0.0, 0.0, 2.0);
+    let s_disjoint = CgaSphere64::new(10.0, 0.0, 0.0, 1.0);
+    let s_concentric = CgaSphere64::new(0.0, 0.0, 0.0, 1.0);
+
+    // Conformal inner product: 0.5 * (R1^2 + R2^2 - d^2) = 0.5 * (4 + 4 - 4) = 2.0
+    assert!((s1.inner_product(&s2) - 2.0).abs() < 1e-13);
+    assert!(s1.intersect_sphere(&s_disjoint).is_none());
+    assert!(s1.intersect_sphere(&s_concentric).is_none());
+
+    // 2-sphere intersection circle at x = 1.0 with radius sqrt(3)
+    let circle = s1.intersect_sphere(&s2).expect("s1 and s2 must intersect");
+    assert!((circle.center[0] - 1.0).abs() < 1e-13);
+    assert!((circle.radius_sq - 3.0).abs() < 1e-13);
+
+    // Collinear 3rd sphere completely engulfing circle: no boundary points, overlaps_interior == true
+    let s_engulf = CgaSphere64::new(1.0, 0.0, 0.0, 5.0);
+    let (pts_eng, overlaps_eng) = circle.intersect_sphere_with_status(&s_engulf);
+    assert!(pts_eng.is_none());
+    assert!(overlaps_eng);
+
+    // Collinear 3rd sphere completely disjoint from circle: no boundary points, overlaps_interior == false
+    let (pts_disj, overlaps_disj) = circle.intersect_sphere_with_status(&s_disjoint);
+    assert!(pts_disj.is_none());
+    assert!(!overlaps_disj);
+
+    // Spherical inversion is an exact involution: inv(inv(p)) == p
+    let p = CgaPoint64::from_euclidean(3.0, -1.5, 2.25);
+    let p_inv = p.invert_in_sphere(&s1);
+    let p_back = p_inv.invert_in_sphere(&s1);
+    assert!((p_back.x - p.x).abs() < 1e-13);
+    assert!((p_back.y - p.y).abs() < 1e-13);
+    assert!((p_back.z - p.z).abs() < 1e-13);
+}

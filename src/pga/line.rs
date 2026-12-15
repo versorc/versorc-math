@@ -158,7 +158,7 @@ impl PgaLine {
         p.distance(&proj)
     }
 
-    /// Computes the intersection point between this line and a plane (meet \vee).
+    /// Computes the intersection point between this line and a plane (meet `\wedge`).
     #[inline]
     pub fn meet_plane(&self, plane: &PgaPlane) -> PgaPoint {
         let norm_p = plane.normalized();

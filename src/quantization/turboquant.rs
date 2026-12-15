@@ -32,9 +32,9 @@ pub struct TurboQuantBlock32 {
     pub base_codes: [u8; 12],
     /// 1-bit QJL residual signs packed into 4 bytes (32 bits)
     pub residual_signs: u32,
-    /// Base standard deviation scale in BF16
+    /// Gram-projected base Lloyd-Max scale (`alpha1`) in BF16
     pub base_scale: u16,
-    /// Residual scale (sqrt(2/pi) * std(r)) in BF16
+    /// Gram-projected QJL residual scale (`alpha2`) in BF16
     pub residual_scale: u16,
 }
 
@@ -43,7 +43,10 @@ impl TurboQuantBlock32 {
     pub fn pack(weights: &[f32; 32]) -> Self {
         // 1. Calculate base scale (standard deviation)
         let sum_sq: f32 = weights.iter().map(|&w| w * w).sum();
-        let std_dev = (sum_sq / 32.0).sqrt().max(1e-8);
+        let std_dev = (sum_sq / 32.0).sqrt();
+        if std_dev <= 1e-12 {
+            return Self::default();
+        }
         let inv_scale = 1.0 / std_dev;
 
         let mut base_codes = [0u8; 12];
@@ -113,28 +116,35 @@ impl TurboQuantBlock32 {
             }
         }
 
-        let g11: f32 = u_norm.iter().map(|&u| u * u).sum();
-        let g12: f32 = u_norm.iter().zip(v_sign.iter()).map(|(&u, &v)| u * v).sum();
-        let g22: f32 = 32.0f32; // ||v_sign||^2 = sum_1^32 (+-1)^2 = 32
-
-        let rhs1: f32 = weights
-            .iter()
-            .zip(u_norm.iter())
-            .map(|(&w, &u)| w * u)
-            .sum();
-        let rhs2: f32 = weights
+        let g11: f64 = u_norm.iter().map(|&u| (u as f64) * (u as f64)).sum();
+        let g12: f64 = u_norm
             .iter()
             .zip(v_sign.iter())
-            .map(|(&w, &v)| w * v)
+            .map(|(&u, &v)| (u as f64) * (v as f64))
+            .sum();
+        let g22: f64 = 32.0f64; // ||v_sign||^2 = sum_1^32 (+-1)^2 = 32
+
+        let rhs1: f64 = weights
+            .iter()
+            .zip(u_norm.iter())
+            .map(|(&w, &u)| (w as f64) * (u as f64))
+            .sum();
+        let rhs2: f64 = weights
+            .iter()
+            .zip(v_sign.iter())
+            .map(|(&w, &v)| (w as f64) * (v as f64))
             .sum();
 
         let det = g11 * g22 - g12 * g12;
-        let (alpha1, alpha2) = if det.abs() > 1e-12 {
-            let a1 = (rhs1 * g22 - rhs2 * g12) / det;
-            let a2 = (rhs2 * g11 - rhs1 * g12) / det;
+        let (alpha1, alpha2) = if det > 1e-6 * g11 * g22 {
+            let a1 = ((rhs1 * g22 - rhs2 * g12) / det) as f32;
+            let a2 = ((rhs2 * g11 - rhs1 * g12) / det) as f32;
             (a1, a2)
+        } else if g11 > 1e-12 {
+            // Exact 1D least-squares projection when base and residual sign vectors are collinear.
+            ((rhs1 / g11) as f32, 0.0)
         } else {
-            (std_dev, std_dev * 0.2)
+            (0.0, 0.0)
         };
 
         Self {
@@ -368,10 +378,10 @@ impl TurboQuantBlock64 {
         let mut sign_base = [0u32; 2];
         let mut res_signs = [0u32; 2];
 
-        let mut g11 = 0.0f32;
-        let mut g12 = 0.0f32;
-        let mut rhs1 = 0.0f32;
-        let mut rhs2 = 0.0f32;
+        let mut g11 = 0.0f64;
+        let mut g12 = 0.0f64;
+        let mut rhs1 = 0.0f64;
+        let mut rhs2 = 0.0f64;
 
         for (i, &w) in vals.iter().enumerate() {
             let half = i >> 5;
@@ -407,26 +417,31 @@ impl TurboQuantBlock64 {
             let residual = w - u * std_dev;
             let v_s = if residual >= 0.0 {
                 res_signs[half] |= bit;
-                1.0f32
+                1.0f64
             } else {
-                -1.0f32
+                -1.0f64
             };
 
-            g11 += u * u;
-            g12 += u * v_s;
-            rhs1 += w * u;
-            rhs2 += w * v_s;
+            let u64 = u as f64;
+            let w64 = w as f64;
+            g11 += u64 * u64;
+            g12 += u64 * v_s;
+            rhs1 += w64 * u64;
+            rhs2 += w64 * v_s;
         }
 
-        let g22 = 64.0f32;
+        let g22 = 64.0f64;
         let det = g11 * g22 - g12 * g12;
-        let (alpha1, alpha2) = if det.abs() > 1e-12 {
+        let (alpha1, alpha2) = if det > 1e-6 * g11 * g22 {
             (
-                (rhs1 * g22 - rhs2 * g12) / det,
-                (rhs2 * g11 - rhs1 * g12) / det,
+                ((rhs1 * g22 - rhs2 * g12) / det) as f32,
+                ((rhs2 * g11 - rhs1 * g12) / det) as f32,
             )
+        } else if g11 > 1e-12 {
+            // Exact 1D least-squares projection when base and residual sign vectors are collinear.
+            ((rhs1 / g11) as f32, 0.0)
         } else {
-            (std_dev, 0.0)
+            (0.0, 0.0)
         };
 
         let f0 = f32_to_f16(alpha1);
@@ -656,12 +671,46 @@ mod tests {
         );
         assert!(cos_q8 > 0.9999, "KvQ8Block64 cosine too low: {}", cos_q8);
 
-        // Verify dot_64 matches unpacked dot product bit-closely
-        let dot_ref: f32 = k_tq.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
-        assert!((tq.dot_64(&q) - dot_ref).abs() < 1e-4);
+        // Verify dot_64 matches unpacked dot product bit-closely for both TurboQuantBlock64 and KvQ8Block64
+        let dot_ref_tq: f32 = k_tq.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
+        assert!((tq.dot_64(&q) - dot_ref_tq).abs() < 1e-4);
+
+        let dot_ref_q8: f32 = k_q8.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
+        assert!((q8.dot_64(&q) - dot_ref_q8).abs() < 1e-4);
 
         // Verify word roundtrip
         let words = tq.to_u32_words();
         assert_eq!(TurboQuantBlock64::from_u32_words(&words), tq);
+
+        // Verify zero vectors unpack cleanly to exact 0.0 across all 3 block codecs
+        let mut z32 = [1.0f32; 32];
+        TurboQuantBlock32::pack(&[0.0; 32]).unpack(&mut z32);
+        assert!(z32.iter().all(|&v| v == 0.0));
+        let mut z64 = [1.0f32; 64];
+        TurboQuantBlock64::pack_64(&[0.0; 64]).unpack_64(&mut z64);
+        assert!(z64.iter().all(|&v| v == 0.0));
+        let mut zq8 = [1.0f32; 64];
+        KvQ8Block64::pack_64(&[0.0; 64]).unpack_64(&mut zq8);
+        assert!(zq8.iter().all(|&v| v == 0.0));
+
+        // Verify collinear-Gram (det == 0) constant/Rademacher vectors use exact 1D LS without 24% shrinkage
+        let const32 = [1.5f32; 32];
+        let mut rec32 = [0.0f32; 32];
+        TurboQuantBlock32::pack(&const32).unpack(&mut rec32);
+        for &v in &rec32 {
+            assert!((v - 1.5).abs() < 0.02, "Block32 collinear LS error: {v}");
+        }
+        let mut rad64 = [1.5f32; 64];
+        for i in (0..64).step_by(2) {
+            rad64[i] = -1.5;
+        }
+        let mut rec64 = [0.0f32; 64];
+        TurboQuantBlock64::pack_64(&rad64).unpack_64(&mut rec64);
+        for (a, b) in rad64.iter().zip(rec64.iter()) {
+            assert!(
+                (a - b).abs() < 0.02,
+                "Block64 collinear LS error: got {b}, expected {a}"
+            );
+        }
     }
 }

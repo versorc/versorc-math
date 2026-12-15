@@ -14,7 +14,7 @@ use std::time::Instant;
 use versorc_math::prelude::*;
 
 #[test]
-fn test_risk_1_w_down_invariance_and_zero_desrotation() {
+fn test_risk_1_w_down_invariance_and_zero_unrotation() {
     println!("====================================================================");
     println!(" RISK 1: SILICON VERIFICATION OF W_down INVARIANCE");
     println!("====================================================================");
@@ -99,7 +99,7 @@ fn test_risk_1_w_down_invariance_and_zero_desrotation() {
 }
 
 #[test]
-fn test_risk_2_diadic_restriction_on_1408() {
+fn test_risk_2_dyadic_restriction_on_1408() {
     println!("====================================================================");
     println!(" RISK 2: AUDIT OF DYADIC RESTRICTION ON d_ff_exp = 1408");
     println!("====================================================================");

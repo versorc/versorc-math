@@ -29,7 +29,7 @@ fn test_householder_chain_matches_dense_orthogonal_matrix() {
     let dim = 8;
     let mut chain = HouseholderChain::new(dim);
 
-    // Add 4 random reflection versores
+    // Add 3 reflection versors
     chain.push(HouseholderVersor::new(vec![
         1.0, 0.0, -1.0, 2.0, 0.5, -0.5, 1.2, 0.0,
     ]));

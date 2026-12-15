@@ -73,29 +73,31 @@ impl DualQuaternion {
         Self::new(q, Quaternion::new(0.0, 0.0, 0.0, 0.0))
     }
 
-    /// Decomposes this dual quaternion into rotation quaternion and translation vector [tx, ty, tz]:
-    /// translation = 2 * q_d * q_r^*.
+    /// Decomposes this dual quaternion into unit rotation quaternion and translation vector `[tx, ty, tz]`:
+    /// normalizes `(q_r, q_d)` jointly by `||q_r||` so scaling invariance holds, then evaluates
+    /// `translation = 2 * q_d_norm * q_r_norm^*`.
     #[inline]
     pub fn to_rotation_translation(&self) -> (Quaternion, [f32; 3]) {
-        let q_r = self.real.normalize();
+        let n = self.normalize();
+        let q_r = n.real;
         let q_r_conj = q_r.conjugate();
-        let t_quat = (self.dual * q_r_conj) * 2.0;
+        let t_quat = (n.dual * q_r_conj) * 2.0;
 
         (q_r, [t_quat.x, t_quat.y, t_quat.z])
     }
 
-    /// Transforms an affine 3D point: p' = R(p) + t.
+    /// Transforms an affine 3D point: `p' = R(p) + t`.
     #[inline]
     pub fn transform_point(&self, p: &[f32; 3]) -> [f32; 3] {
-        let rot_p = self.real.rotate_vector3(p);
-        let (_, t) = self.to_rotation_translation();
+        let (q_r, t) = self.to_rotation_translation();
+        let rot_p = q_r.rotate_vector3(p);
         [rot_p[0] + t[0], rot_p[1] + t[1], rot_p[2] + t[2]]
     }
 
-    /// Transforms a 3D direction vector (applies rotation only, ignoring translation).
+    /// Transforms a 3D direction vector (applies unit rotation only, ignoring translation).
     #[inline]
     pub fn transform_vector(&self, v: &[f32; 3]) -> [f32; 3] {
-        self.real.rotate_vector3(v)
+        self.real.normalize().rotate_vector3(v)
     }
 
     /// Quaternion conjugate: q_r^* + \epsilon * q_d^*.

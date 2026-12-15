@@ -46,7 +46,7 @@ $$\mathcal{H}_v(x) = -v x v^{-1} = x - 2 \frac{v \cdot x}{\|v\|^2} v = \left(I -
   2. Scalar-vector multiplication and subtraction $y = x - \frac{2\alpha}{\|v\|^2} v$ ($n$ multiplications, $n$ subtractions).
   3. Total Operations: **$2n$ FLOPs** instead of $n^2$.
 
-A **Householder Cascade** of $k$ 1-versores $V = v_1 v_2 \cdots v_k$:
+A **Householder Cascade** of $k$ 1-versors $V = v_1 v_2 \cdots v_k$:
 
 $$y = (v_k \cdots (v_2 (v_1 x v_1) v_2) \cdots v_k)$$
 
@@ -63,7 +63,7 @@ For $n = 4096$ and $k = 16$ reflection stages:
 
 ## 3. 2-Versor Banks (Orthogonal Planar Spinors / $C\ell$-RoPE)
 
-When $k$ planes $P_1, P_2, \dots, P_{n/2}$ are mutually orthogonal, their associated 2-versores (rotors) **commute**:
+When $k$ planes $P_1, P_2, \dots, P_{n/2}$ are mutually orthogonal, their associated 2-versors (rotors) **commute**:
 
 $$R = \prod_{i=1}^{n/2} R_i, \quad R_i = \cos\left(\frac{\theta_i}{2}\right) + e_{2i-1} e_{2i} \sin\left(\frac{\theta_i}{2}\right)$$
 

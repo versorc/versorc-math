@@ -13,8 +13,8 @@
 // ============================================================================
 
 use super::vrc_line64::{
-    VrcLine64, Q2_30_HALF, Q2_30_ONE, VRC_META_ANOMALY_MASK, VRC_META_SATURATED, VRC_META_UNIT,
-    VRC_META_ZERO,
+    VrcLine64, Q2_30_HALF, Q2_30_ONE, VRC_META_ANOMALY_MASK, VRC_META_PRECISION_DROP,
+    VRC_META_SATURATED, VRC_META_UNIT, VRC_META_ZERO,
 };
 
 /// Sticky audit flag bit 5: set on division by zero or invalid domain (e.g. sqrt/log of negative).
@@ -23,8 +23,6 @@ pub const VRC_META_DOMAIN_ERR: u8 = 0x20;
 const Q30_F64: f64 = 1_073_741_824.0; // 2^30
 const LN2_Q30: i64 = 744_261_118; // round(ln(2) * 2^30)
 const INV_LN2_Q30: i64 = 1_549_082_005; // round((1 / ln(2)) * 2^30)
-const FRAC_2_PI_Q30: i64 = 683_565_276; // round((2 / pi) * 2^30)
-const FRAC_PI_2_Q30: i64 = 1_686_629_713; // round((pi / 2) * 2^30)
 
 /// Exact integer square root of a `u64` (floor(sqrt(n))), pure `core`.
 #[inline(always)]
@@ -293,6 +291,7 @@ impl VrcLine64 {
     /// Sets `VRC_META_ZERO | VRC_META_DOMAIN_ERR` on division-by-zero lanes.
     #[inline]
     pub fn reciprocal(&self) -> Self {
+        let rev_blades = Self::blade_reverse_swar(self.blades);
         let mut out = Self::zero();
         for i in 0..8 {
             let sticky = self.meta[i] & (VRC_META_ANOMALY_MASK | VRC_META_DOMAIN_ERR);
@@ -306,7 +305,8 @@ impl VrcLine64 {
             let inv_raw = ((1u64 << 60) + (m >> 1)) / m;
             let (sc, q30, sat) = normalize_u64_to_q30(inv_raw, -(self.scales[i] as i32));
             out.scales[i] = sc;
-            out.blades[i] = self.blades[i]; // sign preserved; basis inverse for Euclidean 1-blade
+            // In Euclidean Cl(n, 0), B^-1 = B~ / ||B||^2 (flips sign on 2-blades and 3-blades).
+            out.blades[i] = rev_blades[i];
             out.payload[i] = q30;
             out.meta[i] = sticky
                 | if sc == 0 && q30 == Q2_30_ONE {
@@ -319,10 +319,11 @@ impl VrcLine64 {
         out
     }
 
-    /// Elementwise division `self / rhs` in pure integer Q2.30 (exact 64-bit quotient).
+    /// Elementwise division `self / rhs = self * rhs^{-1}` in pure integer Q2.30 (exact 64-bit quotient).
     #[inline]
     pub fn div(&self, rhs: &Self) -> Self {
-        let blades = Self::blade_mul_euclid_swar(self.blades, rhs.blades);
+        let rhs_inv_blades = Self::blade_reverse_swar(rhs.blades);
+        let blades = Self::blade_mul_euclid_swar(self.blades, rhs_inv_blades);
         let mut out = Self::zero();
         out.blades = blades;
 
@@ -553,7 +554,8 @@ impl VrcLine64 {
     // 4. TRIGONOMETRY & ML ACTIVATIONS (sin_cos, sin, cos, tan, tanh, sigmoid)
     // ========================================================================
 
-    /// Simultaneous `(sin(x), cos(x))` across all 8 lanes in pure Q2.30 integer arithmetic.
+    /// Simultaneous `(sin(x), cos(x))` across all 8 lanes (`f64` quadrant range reduction + Q2.30 minimax core).
+    /// Sets `VRC_META_PRECISION_DROP` if `scales[i] > 50` (angle too large for accurate `f64` range reduction).
     #[inline]
     pub fn sin_cos(&self) -> (Self, Self) {
         let mut out_s = Self::zero();
@@ -569,6 +571,15 @@ impl VrcLine64 {
                 out_c.blades[i] = basis;
                 out_c.payload[i] = Q2_30_ONE;
                 out_c.meta[i] = VRC_META_UNIT | sticky;
+                continue;
+            }
+            if self.scales[i] > 50 {
+                out_s.blades[i] = basis;
+                out_s.meta[i] = VRC_META_ZERO | VRC_META_PRECISION_DROP | sticky;
+                out_c.scales[i] = 0;
+                out_c.blades[i] = basis;
+                out_c.payload[i] = Q2_30_ONE;
+                out_c.meta[i] = VRC_META_UNIT | VRC_META_PRECISION_DROP | sticky;
                 continue;
             }
 
@@ -594,8 +605,6 @@ impl VrcLine64 {
                 2 => (-sr, -cr),
                 _ => (-cr, sr),
             };
-
-            let _ = (FRAC_2_PI_Q30, FRAC_PI_2_Q30);
 
             if sv == 0 {
                 out_s.blades[i] = basis;
@@ -656,7 +665,14 @@ impl VrcLine64 {
     /// Elementwise hyperbolic tangent `tanh(x) = 2 * sigmoid(2x) - 1` (clamped safely for `|x| > 20`).
     #[inline]
     pub fn tanh(&self) -> Self {
-        let two_x = self.scale_pow2(1);
+        let mut masks = [0u8; 8];
+        for i in 0..8 {
+            masks[i] = self.blades[i] & 0x0F;
+        }
+        let lo = Self::from_f64_slice(&[-20.0; 8], &masks);
+        let hi = Self::from_f64_slice(&[20.0; 8], &masks);
+        let clamped = self.clip(&lo, &hi);
+        let two_x = clamped.scale_pow2(1);
         let sig2 = two_x.sigmoid();
         let two_sig2 = sig2.scale_pow2(1);
         two_sig2.sub_arbitrary_scale_slow(&Self::identity())

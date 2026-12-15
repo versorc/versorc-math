@@ -213,6 +213,19 @@ fn test_cl2_and_cl3_general_multivector_inverse() {
         (prod_cl3_left - Cl3::from_scalar(1.0)).norm() < 1e-5,
         "A^-1 * A must be 1 in Cl(3)"
     );
+
+    // 3. Test ClHamilton (Cl(0, 2, 0)) general multivector inverse
+    let a_ham = ClHamilton {
+        coords: [1.0, 1.0, 1.0, 1.0],
+    };
+    let inv_ham = a_ham
+        .inverse()
+        .expect("ClHamilton element must be invertible");
+    let prod_ham = a_ham * inv_ham;
+    assert!(
+        (prod_ham - ClHamilton::from_scalar(1.0)).euclidean_norm() < 1e-5,
+        "A * A^-1 must be 1 in Cl(0, 2, 0)"
+    );
 }
 
 #[test]

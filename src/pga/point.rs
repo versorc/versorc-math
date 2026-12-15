@@ -124,21 +124,19 @@ impl PgaPoint {
         )
     }
 
-    /// Computes the line connecting two points (join product \wedge).
+    /// Computes the line connecting two homogeneous points (regressive join product `\vee`).
+    /// Works seamlessly for both affine (`w != 0`) and ideal points at infinity (`w == 0`).
     #[inline]
     pub fn join(&self, other: &Self) -> PgaLine {
-        let p1 = self.to_euclidean();
-        let p2 = other.to_euclidean();
+        // Homogeneous Plücker direction: v = self.w * other_xyz - other.w * self_xyz
+        let vx = self.w * other.x - other.w * self.x;
+        let vy = self.w * other.y - other.w * self.y;
+        let vz = self.w * other.z - other.w * self.z;
 
-        // Direction vector = P2 - P1
-        let vx = p2[0] - p1[0];
-        let vy = p2[1] - p1[1];
-        let vz = p2[2] - p1[2];
-
-        // Moment vector = P1 x P2
-        let mx = p1[1] * p2[2] - p1[2] * p2[1];
-        let my = p1[2] * p2[0] - p1[0] * p2[2];
-        let mz = p1[0] * p2[1] - p1[1] * p2[0];
+        // Homogeneous Plücker moment: m = self_xyz x other_xyz
+        let mx = self.y * other.z - self.z * other.y;
+        let my = self.z * other.x - self.x * other.z;
+        let mz = self.x * other.y - self.y * other.x;
 
         PgaLine::from_direction_and_moment([vx, vy, vz], [mx, my, mz])
     }

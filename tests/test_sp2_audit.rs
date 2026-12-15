@@ -229,10 +229,40 @@ fn test_bcsr_sp2_matches_faer_on_synthetic_banded_hamiltonian() {
         max_scatter_diff
     );
 
-    let mut bcsr_from_dense =
-        BcsrBlockMatrix::from_fock_shifted_x0(&fock, &offsets, -20.0, 20.0, 0.0);
-    bcsr_from_dense.scale_in_place(1.0);
-    assert_eq!(bcsr_from_dense.to_dense_row_major().len(), n_orbs * n_orbs);
+    let bcsr_from_dense = BcsrBlockMatrix::from_fock_shifted_x0(&fock, &offsets, -20.0, 20.0, 0.0);
+    let dense_x0 = bcsr_from_dense.to_dense_row_major();
+    assert_eq!(dense_x0.len(), n_orbs * n_orbs);
+    for i in 0..n_orbs {
+        for j in 0..n_orbs {
+            let expected = if i == j {
+                (20.0 - fock[i * n_orbs + j]) / 40.0
+            } else {
+                -fock[i * n_orbs + j] / 40.0
+            };
+            assert!((dense_x0[i * n_orbs + j] - expected).abs() < 1e-14);
+        }
+    }
+
+    // Exercise 9x9 d-orbital blocks + convenience `solve_sp2_bcsr` + `gershgorin_bounds`
+    let offsets_d = [0u32, 9, 13, 14, 23];
+    let nd = 23usize;
+    let mut fock_d = vec![0.0f64; nd * nd];
+    for i in 0..nd {
+        fock_d[i * nd + i] = if i < 11 { -10.0 } else { 5.0 };
+        for j in (i + 1)..nd {
+            if j - i <= 5 {
+                let v = 0.25 * (-0.5 * ((j - i) as f64)).exp();
+                fock_d[i * nd + j] = v;
+                fock_d[j * nd + i] = v;
+            }
+        }
+    }
+    let (gmin, gmax) = versorc_math::sp2::gershgorin_bounds(&fock_d, nd);
+    assert!(gmin < -9.0 && gmax > 4.0);
+    let p_faer_d = faer_evd_density(&fock_d, nd, 11);
+    let res_d = versorc_math::sp2::solve_sp2_bcsr(&fock_d, &offsets_d, nd, 11, &cfg_par);
+    assert!(res_d.diagnostics.converged);
+    assert!(res_d.density.frobenius_diff_against_dense(&p_faer_d) < 1e-10);
 }
 
 #[test]
@@ -326,9 +356,9 @@ fn test_sp2_ladder_accuracy_and_idempotency_audit() {
             let pass_gate = de_per_atom_kcal <= 1e-4 && tr_err <= 1e-8 && idem_err <= 1e-6;
             let reject_gate = de_per_atom_kcal > 1e-3 || tr_err > 1e-6 || idem_err > 1e-5;
             let gate_str = if pass_gate {
-                "SI SIRVE"
+                "PASS"
             } else if reject_gate {
-                "NO SIRVE"
+                "FAIL"
             } else {
                 "MARGINAL"
             };

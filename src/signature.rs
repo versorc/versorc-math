@@ -39,7 +39,7 @@ pub type SignatureEuclidean2D = MetricSignature<2, 0, 0>;
 /// Standard 3D Euclidean Geometric Algebra Cl(3, 0, 0).
 pub type SignatureEuclidean3D = MetricSignature<3, 0, 0>;
 
-/// Spacetime / Minkowski Algebra Cl(1, 3, 0) (East Coast signature).
+/// Spacetime / Minkowski Algebra Cl(1, 3, 0) (West Coast `(+,-,-,-)` STA signature).
 pub type SignatureMinkowski = MetricSignature<1, 3, 0>;
 
 /// 3D Projective Geometric Algebra (PGA) Cl(3, 0, 1).

@@ -7,7 +7,7 @@
 // L1/L2/L3 cache hierarchies on modern 64-bit architectures (x86_64, aarch64, riscv64).
 // ============================================================================
 
-use crate::lattice::eisenstein::{RATIO_2_SQRT3, SQRT3_DIV2_INV};
+use crate::lattice::eisenstein::EisensteinA3Lattice;
 use crate::pga::{PgaMotor, PgaPoint};
 use crate::poincare::cayley_klein::CayleyKleinSpace;
 
@@ -204,23 +204,15 @@ impl SoABatch16 {
         }
     }
 
-    /// Converts 16 continuous 3D points into discrete Eisenstein A3 FCC lattice coordinates
-    /// (u, v, w) in a single pass without allocations:
+    /// Converts 16 continuous 3D points into exact nearest discrete Eisenstein A3 FCC lattice
+    /// coordinates `(u, v, w)` in a single pass without allocations:
     pub fn batch_to_eisenstein_a3(&self) -> ([i32; 16], [i32; 16], [i32; 16]) {
         let mut u_out = [0i32; 16];
         let mut v_out = [0i32; 16];
         let mut w_out = [0i32; 16];
 
         for i in 0..16 {
-            let w_f = self.z[i] * SQRT3_DIV2_INV;
-            let w = w_f.round() as i32;
-
-            let v_f = self.y[i] * RATIO_2_SQRT3 + (w as f32) / 3.0f32;
-            let v = v_f.round() as i32;
-
-            let u_f = self.x[i] + 0.5f32 * (v as f32) + 0.5f32 * (w as f32);
-            let u = u_f.round() as i32;
-
+            let [u, v, w] = EisensteinA3Lattice::from_euclidean(self.x[i], self.y[i], self.z[i]);
             u_out[i] = u;
             v_out[i] = v;
             w_out[i] = w;
@@ -331,17 +323,23 @@ impl SoAPgaMotorBatch16 {
         )
     }
 
-    /// Transforms an entire batch of 16 points in-place using the corresponding 16 motors.
+    /// Transforms an entire batch of 16 homogeneous points in-place using the corresponding 16 motors.
+    /// Preserves ideal points (`w == 0`) by rotating without translating.
     #[inline]
     pub fn transform_points(&self, points: &mut SoABatch16) {
         for i in 0..16 {
             let m = self.get_motor(i);
-            let pt = PgaPoint::new(points.x[i], points.y[i], points.z[i]);
+            let pt = PgaPoint {
+                x: points.x[i],
+                y: points.y[i],
+                z: points.z[i],
+                w: points.w[i],
+            };
             let t_pt = m.transform_point(&pt);
-            let [x, y, z] = t_pt.to_euclidean();
-            points.x[i] = x;
-            points.y[i] = y;
-            points.z[i] = z;
+            points.x[i] = t_pt.x;
+            points.y[i] = t_pt.y;
+            points.z[i] = t_pt.z;
+            points.w[i] = t_pt.w;
         }
     }
 }

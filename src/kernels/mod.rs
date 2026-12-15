@@ -4,7 +4,8 @@
 //
 // High-performance hardware kernels designed around Data-Oriented Design (DOD):
 // - clifford_3bit_avx2: AVX2 8-way vpermps + vpsrlvd vectorized dot product for Clifford 3-bit.
-// - asym64_avx2: Reference 4.5 bpw AVX2 FMA fused dot product.
+// - vrc_line64 / vrc_line64_ops: 64-byte L1 SoA Q2.30 + SWAR Clifford kernel & operator catalog.
+// - vrc_subkernels: 64-byte Block-Floating-Point (`VrcBlock64`) and 448-bit super-accumulator (`VrcQuire64`).
 // ============================================================================
 
 pub mod clifford_3bit_avx2;

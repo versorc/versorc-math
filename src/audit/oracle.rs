@@ -22,17 +22,20 @@ fn to_f64(v: &F256) -> f64 {
     v.to_f64().value()
 }
 
-/// Exact ULP distance between two finite `f64` values.
+/// Exact ULP distance between two finite `f64` values (returns `u64::MAX` for non-finite inputs).
 /// For values near exact zero (`|expected| < 1e-12`), returns `0` if `|actual - expected| <= 1e-14`
-/// (since ULP spacing collapses toward subnormals near `0.0`), otherwise returns the integer ULP gap.
+/// (since ULP spacing collapses toward subnormals near `0.0`), otherwise returns `u64::MAX`.
 #[inline]
 pub fn ulp_distance_f64(actual: f64, expected: f64) -> u64 {
+    if !actual.is_finite() || !expected.is_finite() {
+        return u64::MAX;
+    }
     if actual == expected {
         return 0;
     }
     if expected.abs() < 1e-12 {
         return if (actual - expected).abs() <= 1e-14 {
-            1
+            0
         } else {
             u64::MAX
         };

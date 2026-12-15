@@ -258,6 +258,18 @@ class TestGeometricAlgebrasStdlib(unittest.TestCase):
         self.assertEqual(decoded["title"], "Test Scene")
         self.assertEqual(len(decoded["elements"]), 1)
 
+        # Verify CgaSphere basis order matches CGA3D_NULL_VECTOR_BASIS = (no, e1, e2, e3, ni)
+        sphere = CgaSphere(1.0, -2.0, 3.0, 2.0)
+        sp_payload = ganja.to_ganja_payload(sphere)
+        self.assertEqual(sp_payload["basis"], ["no", "e1", "e2", "e3", "ni"])
+        c = sp_payload["coefficients"]
+        self.assertAlmostEqual(c[0], 1.0, places=5)  # no
+        self.assertAlmostEqual(c[1], 1.0, places=5)  # e1 = cx
+        self.assertAlmostEqual(c[2], -2.0, places=5)  # e2 = cy
+        self.assertAlmostEqual(c[3], 3.0, places=5)  # e3 = cz
+        expected_ni = 0.5 * (1.0 + 4.0 + 9.0 - 4.0)
+        self.assertAlmostEqual(c[4], expected_ni, places=5)  # ni
+
 
 @unittest.skipUnless(HAS_NUMPY, "Optional NumPy interop tests require numpy installed")
 class TestOptionalNumpyInterop(unittest.TestCase):

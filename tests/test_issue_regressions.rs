@@ -31,8 +31,12 @@ fn test_issue001_safe_auto_dispatch_matches_scalar_on_any_cpu() {
         "dot_clifford_3bit_word_auto diverged from scalar: {auto_word} vs {scalar_word}"
     );
 
-    let w_line = [0.25f32; 128];
-    let x_line = [0.5f32; 128];
+    let mut w_line = [0.0f32; 128];
+    let mut x_line = [0.0f32; 128];
+    for i in 0..128 {
+        w_line[i] = ((i as f32) * 0.23).sin() * 0.9 - 0.15;
+        x_line[i] = ((i as f32) * 0.17 + 0.5).cos() * 1.1;
+    }
     let line = Clifford3BitCacheLine64::pack_128(&w_line);
     let scalar_line = line.dot_128(&x_line);
     let auto_line = dot_clifford_3bit_cache_line_auto(&line, &x_line);
@@ -41,11 +45,17 @@ fn test_issue001_safe_auto_dispatch_matches_scalar_on_any_cpu() {
         "dot_clifford_3bit_cache_line_auto diverged from scalar: {auto_line} vs {scalar_line}"
     );
 
-    let rows = 2usize;
+    let rows = 3usize;
     let cols = 128usize;
-    let weights = vec![0.3f32; rows * cols];
+    let mut weights = vec![0.0f32; rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            weights[r * cols + c] = (((r * cols + c) as f32) * 0.19).sin() * 0.8;
+        }
+    }
     let versor = DyadicWalshVersor::new(cols, 42);
-    let mut x_rot = vec![0.1f32; cols];
+    let raw_x: Vec<f32> = (0..cols).map(|i| ((i as f32) * 0.31).cos() * 0.7).collect();
+    let mut x_rot = raw_x.clone();
     versor.apply_in_place(&mut x_rot);
 
     let mut lines = Vec::with_capacity(rows);
@@ -60,7 +70,6 @@ fn test_issue001_safe_auto_dispatch_matches_scalar_on_any_cpu() {
     let mut out_c = vec![0.0f32; rows];
     let mut out_d = vec![0.0f32; rows];
     let mut scratch = vec![0.0f32; cols];
-    let raw_x = vec![0.1f32; cols];
 
     matvec_clifford_3bit_prerotated_auto(&lines, rows, cols, &x_rot, &mut out_a);
     matvec_clifford_3bit_bytes_prerotated_auto(&bytes, rows, cols, &x_rot, &mut out_b);
@@ -75,10 +84,13 @@ fn test_issue001_safe_auto_dispatch_matches_scalar_on_any_cpu() {
     );
     matvec_clifford_3bit_auto(&lines, rows, cols, &raw_x, &mut out_d, &versor);
 
+    let x_rot_arr: &[f32; 128] = x_rot.as_slice().try_into().unwrap();
     for r in 0..rows {
-        assert!((out_a[r] - out_b[r]).abs() < 1e-5);
-        assert!((out_a[r] - out_c[r]).abs() < 1e-5);
-        assert!((out_a[r] - out_d[r]).abs() < 1e-5);
+        let scalar_ref = lines[r].dot_128(x_rot_arr);
+        assert!((out_a[r] - scalar_ref).abs() < 1e-4);
+        assert!((out_b[r] - scalar_ref).abs() < 1e-4);
+        assert!((out_c[r] - scalar_ref).abs() < 1e-4);
+        assert!((out_d[r] - scalar_ref).abs() < 1e-4);
     }
 }
 

@@ -86,13 +86,13 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         mv
     }
 
-    /// Scalar part <A>_0.
+    /// Scalar part `<A>_0`.
     #[inline(always)]
     pub fn scalar(&self) -> f32 {
         self.coords[0]
     }
 
-    /// Extracts the k-th grade projection <A>_k.
+    /// Extracts the k-th grade projection `<A>_k`.
     #[inline]
     pub fn grade_projection(&self, grade: usize) -> Self {
         let mut res = Self::zero();
@@ -104,7 +104,7 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         res
     }
 
-    /// Clifford Reverse: A~ = sum (-1)^{k(k-1)/2} <A>_k.
+    /// Clifford Reverse: `A~ = sum (-1)^{k(k-1)/2} <A>_k`.
     #[inline]
     pub fn reverse(&self) -> Self {
         let mut res = Self::zero();
@@ -115,7 +115,7 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         res
     }
 
-    /// Grade Involution: A^ = sum (-1)^k <A>_k.
+    /// Grade Involution: `A^ = sum (-1)^k <A>_k`.
     #[inline]
     pub fn grade_involution(&self) -> Self {
         let mut res = Self::zero();
@@ -126,7 +126,7 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         res
     }
 
-    /// Clifford Conjugation: \bar{A} = sum (-1)^{k(k+1)/2} <A>_k.
+    /// Clifford Conjugation: `\bar{A} = sum (-1)^{k(k+1)/2} <A>_k`.
     #[inline]
     pub fn conjugation(&self) -> Self {
         let mut res = Self::zero();
@@ -243,14 +243,14 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         self.norm_sq().max(0.0).sqrt()
     }
 
-    /// Squared Euclidean coefficient norm: sum_i coords[i]^2.
+    /// Squared Euclidean coefficient norm: `sum_i coords[i]^2`.
     /// Unlike `norm_sq()`, this is positive-definite even in mixed or degenerate metrics.
     #[inline]
     pub fn euclidean_norm_sq(&self) -> f32 {
         self.coords.iter().map(|&c| c * c).sum()
     }
 
-    /// Euclidean L2 coefficient norm: sqrt(sum_i coords[i]^2).
+    /// Euclidean L2 coefficient norm: `sqrt(sum_i coords[i]^2)`.
     #[inline]
     pub fn euclidean_norm(&self) -> f32 {
         self.euclidean_norm_sq().sqrt()
@@ -338,7 +338,7 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         Some(wedge_dual.undual())
     }
 
-    /// Computes the Hestenes Inner Product (Fat Dot): A • B = sum_{r>=1, s>=1} < <A>_r <B>_s >_{|r - s|}.
+    /// Computes the Hestenes Inner Product (Fat Dot): `A • B = sum_{r>=1, s>=1} < <A>_r <B>_s >_{|r - s|}`.
     /// As defined in Hestenes & Sobczyk (1984), Section 1.1, Eq. 1.8.
     #[inline]
     pub fn hestenes_inner_product(&self, rhs: &Self) -> Self {
@@ -363,17 +363,19 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
         res
     }
 
-    /// Computes the exact closed-form algebraic inverse A^{-1} for multivectors:
-    /// - For Cl(2, 0, 0): A^{-1} = \bar{A} / (A \bar{A})_0
-    /// - For Cl(3, 0, 0): A^{-1} = \bar{A} (A \bar{A})~ / det(A)
-    /// - General fallback for versors: A~ / <A A~>_0 verified across all coordinates
+    /// Computes the exact closed-form algebraic inverse `A^{-1}` for multivectors:
+    /// - For any non-degenerate 2D signature `Cl(P, Q, 0)` (`P + Q == 2`, including `Cl2` and `ClHamilton`):
+    ///   `A^{-1} = \bar{A} / (A \bar{A})_0`
+    /// - For any non-degenerate 3D signature `Cl(P, Q, 0)` (`P + Q == 3`, including `Cl3`):
+    ///   `A^{-1} = \bar{A} (A \bar{A})~ / det(A)`
+    /// - General fallback for versors: `A~ / <A A~>_0` verified across all coordinates
     ///
-    /// Returns None if multivector is singular (det(A) == 0).
+    /// Returns None if multivector is singular (`det(A) == 0`).
     #[inline]
     pub fn inverse(&self) -> Option<Self> {
         let () = Self::CHECK_DIM;
-        if N == 4 && P == 2 && Q == 0 && R == 0 {
-            // Cl(2) exact inverse
+        if N == 4 && P + Q == 2 && R == 0 {
+            // 2D non-degenerate Cl(P, Q, 0) exact inverse (covers Cl2 and ClHamilton)
             let conj = self.conjugation();
             let denom = (*self * conj).scalar();
             if denom.abs() > 1e-12 {
@@ -381,8 +383,8 @@ impl<const P: usize, const Q: usize, const R: usize, const N: usize> Multivector
             } else {
                 None
             }
-        } else if N == 8 && P == 3 && Q == 0 && R == 0 {
-            // Cl(3) exact closed-form inverse
+        } else if N == 8 && P + Q == 3 && R == 0 {
+            // 3D non-degenerate Cl(P, Q, 0) exact closed-form inverse
             let conj = self.conjugation();
             let c = *self * conj; // C in grade 0 and 3
             let c_rev = c.reverse();

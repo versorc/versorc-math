@@ -67,18 +67,17 @@ impl PoincarePoint {
     pub fn project_to_ball(&mut self) {
         let n_sq = self.norm_sq();
         if n_sq.is_infinite() {
-            let mut max_abs = 0.0f32;
-            for &x in &self.coords {
-                let a = x.abs();
-                if a.is_finite() && a > max_abs {
-                    max_abs = a;
+            let has_inf = self.coords.iter().any(|x| x.is_infinite());
+            if has_inf {
+                for x in &mut self.coords {
+                    *x = if x.is_infinite() { x.signum() } else { 0.0 };
                 }
-            }
-            for x in &mut self.coords {
-                if x.is_infinite() {
-                    *x = x.signum();
-                } else if max_abs > 0.0 {
-                    *x /= max_abs;
+            } else {
+                let max_abs = self.coords.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+                if max_abs > 0.0 {
+                    for x in &mut self.coords {
+                        *x /= max_abs;
+                    }
                 }
             }
             let norm_fin = self.norm().max(1e-7);
@@ -387,6 +386,13 @@ impl PoincarePoint {
             return Self::new(vec![]);
         }
         let dim = points[0].dim();
+        for pt in &points[1..] {
+            assert_eq!(
+                pt.dim(),
+                dim,
+                "All PoincarePoint inputs to einstein_midpoint must share the same dimension"
+            );
+        }
         if points.len() == 1 {
             return points[0].clone();
         }

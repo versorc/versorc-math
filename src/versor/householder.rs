@@ -55,8 +55,8 @@ impl VersorAction<[f32]> for HouseholderVersor {
     }
 }
 
-/// Cascade of k sequential 1-versores (Householder reflections).
-/// Represents an arbitrary orthogonal transformation Q = H_1 * H_2 * ... * H_k
+/// Cascade of k sequential 1-versors (Householder reflections).
+/// Represents an arbitrary orthogonal transformation `Q = H_k * ... * H_2 * H_1`
 /// in O(k * n) time and O(k * n) space, bypassing O(n^2) dense matrix limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HouseholderChain {
@@ -103,10 +103,6 @@ impl HouseholderChain {
     pub fn to_dense_matrix(&self) -> Vec<f32> {
         let n = self.dim;
         let mut q = vec![0.0f32; n * n];
-        // Initialize as Identity I_n
-        for i in 0..n {
-            q[i * n + i] = 1.0;
-        }
 
         // Apply reflections to columns of Identity
         let mut col = vec![0.0f32; n];

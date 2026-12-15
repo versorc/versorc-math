@@ -478,8 +478,11 @@ impl CkPlane3D {
         self.nx * self.nx + self.ny * self.ny + self.nz * self.nz + tau * (self.d * self.d)
     }
 
-    /// Reflects a point P across this plane using the universal 1-versor sandwich:
-    /// P' = - H P H^-1 = P - 2 * (P ._tau H / (H ._tau H)) * H.
+    /// Reflects a dual trivector point `P_tri = w e123 - x e023 - y e031 - z e012` across this plane
+    /// `H = nx e1 + ny e2 + nz e3 - d e0` via the exact universal 1-versor sandwich:
+    /// `P'_tri = H P_tri H^-1 = P_tri + 2 ((H ^ P_tri) H) / (H . H)`.
+    ///
+    /// Exact across all curvatures `tau < 0` (Hyperbolic), `tau == 0` (Euclidean), and `tau > 0` (Elliptic).
     pub fn reflect_point(&self, p: &CkPoint3D, tau: f32) -> CkPoint3D {
         let h_norm_sq = self.norm_sq(tau);
         assert!(
@@ -487,15 +490,15 @@ impl CkPlane3D {
             "Degenerate plane in Cayley-Klein reflection"
         );
 
-        // P ._tau H = nx * px + ny * py + nz * pz - tau * d * pw
-        let p_dot_h = self.nx * p.x + self.ny * p.y + self.nz * p.z - tau * self.d * p.w;
-        let scale = 2.0f32 * p_dot_h / h_norm_sq;
+        // Signed incidence H ^ P_tri = (nx * px + ny * py + nz * pz - d * pw) e0123
+        let incidence = self.nx * p.x + self.ny * p.y + self.nz * p.z - self.d * p.w;
+        let scale = 2.0f32 * incidence / h_norm_sq;
 
         CkPoint3D {
             x: p.x - scale * self.nx,
             y: p.y - scale * self.ny,
             z: p.z - scale * self.nz,
-            w: p.w + scale * self.d,
+            w: p.w + scale * tau * self.d,
         }
     }
 }

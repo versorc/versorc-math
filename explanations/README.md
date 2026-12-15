@@ -40,39 +40,54 @@ explanations/
 ## 3. Crate Architecture
 
 ```
-00_versorc-math/
+versorc-math/
 ├── Cargo.toml
-├── explanations/          # In-depth theoretical documentation and operator derivations
-├── vendor_reference/      # Permissive (Apache-2.0 / MIT) reference implementations
+├── explanations/            # In-depth theoretical documentation and empirical crossover reports
 ├── src/
-│   ├── lib.rs             # Crate root and prelude
-│   ├── signature.rs       # Const-generic metric signatures (p, q, r)
-│   ├── blade.rs           # Bitmask blade indices and Cayley sign tables
-│   ├── multivector.rs     # Exact multivectors for low/medium dimensions
-│   ├── pga/               # 3D Projective Geometric Algebra Cl*(3,0,1)
-│   ├── cga/               # 3D Conformal Geometric Algebra Cl(4,1)
-│   ├── sta/               # 4D Spacetime Algebra Cl(1,3) & Lounesto Spinors
+│   ├── lib.rs               # Crate root and prelude
+│   ├── signature.rs         # Const-generic metric signatures (p, q, r)
+│   ├── blade.rs             # Bitmask blade indices and Cayley sign tables
+│   ├── multivector.rs       # Exact multivectors for low/medium dimensions
+│   ├── cayley_klein/        # Unified tau-parametrized 3D Cayley-Klein GA (CK-GA)
+│   ├── pga/                 # 3D Projective Geometric Algebra Cl*(3,0,1)
+│   ├── cga/                 # 3D Conformal Geometric Algebra Cl(4,1) (f32 + f64 COSMO primitives)
+│   ├── sta/                 # 4D Spacetime Algebra Cl(1,3) & Lounesto Spinors
+│   ├── rotor_basis.rs       # Zero-trig Cl(3,0) rotors for L=1/L=2 quantum integrals & SoA batches
+│   ├── dod/                 # 64-byte aligned 16-lane SoA batches & accumulators
+│   ├── kernels/             # VrcLine64, VrcBlock64, VrcQuire64, AVX2/FMA *_auto SIMD dispatch
 │   ├── versor/
-│   │   ├── mod.rs         # VersorAction trait and sandwich operators
-│   │   ├── hamilton.rs    # Hamilton quaternions H, Slerp, S^3 geodesics
-│   │   ├── rotor.rs       # Exponential planar rotors R = exp(-B/2)
-│   │   ├── householder.rs # 1-Versor reflection operators and cascades
-│   │   ├── dyadic.rs      # Fast Walsh-Hadamard Transform (FWHT) in O(N log N)
-│   │   └── planar_bank.rs # Multi-frequency 2-versor spinor banks (RoPE)
+│   │   ├── mod.rs           # VersorAction trait and sandwich operators
+│   │   ├── hamilton.rs      # Hamilton quaternions H, Slerp, S^3 geodesics
+│   │   ├── dual_quaternion.rs # Unit dual quaternions, DLB, ScLERP
+│   │   ├── rotor.rs         # Exponential planar rotors R = exp(B * theta / 2)
+│   │   ├── householder.rs   # 1-Versor reflection operators and cascades
+│   │   ├── dyadic.rs        # Fast Walsh-Hadamard Transform (FWHT) in O(N log N)
+│   │   └── planar_bank.rs   # Multi-frequency 2-versor spinor banks (RoPE, NeoX, YaRN)
 │   ├── lattice/
 │   │   ├── mod.rs
-│   │   └── e8.rs          # 240 minimal roots and Conway-Sloane decoder
+│   │   ├── e8.rs            # 240 minimal roots and Conway-Sloane O(8) decoder
+│   │   └── eisenstein.rs    # 3D Eisenstein A3 / FCC close-packed lattice & O(1) CVP
 │   ├── poincare/
-│   │   └── mod.rs         # Hyperbolic geometry in Poincare Ball B^d
+│   │   ├── mod.rs           # Hyperbolic geometry in Poincare Ball B^d (zero-alloc batch keys)
+│   │   └── cayley_klein.rs  # Continuous curvature CayleyKleinSpace
 │   ├── quantization/
-│   │   └── clifford_3bit.rs # Cache-line aligned 3-bit TurboQuant
+│   │   ├── clifford_3bit.rs     # Cache-line aligned 3-bit Lloyd-Max (4.00 bpw)
+│   │   ├── clifford_3bit_g64.rs # Group-64 bit-planar 3-bit codec (3.25 bpw)
+│   │   ├── clifford_4bit_dp4a.rs # Symmetric INT4 DP4A codec (4.25 bpw) + PreparedClifford4Input
+│   │   ├── e8_dp4a.rs           # Conway-Sloane shifted E8 DP4A codec (2.25 bpw)
+│   │   └── turboquant.rs        # TurboQuantBlock32/64 (4.50 bpw) & KvQ8Block64 (8.50 bpw)
 │   ├── sp2/
 │   │   ├── mod.rs           # Reexports for O(N) block-sparse Niklasson SP2
 │   │   ├── bcsr.rs          # 64-byte aligned BCSR blocks & Gustavson SpGEMM (AVX2/FMA *_auto)
 │   │   └── sp2.rs           # Gershgorin spectral rescaling & dynamic norm-pruning SP2
-│   └── reduction/
-│       ├── mod.rs
-│       └── cartan_dieudonne.rs # Orthogonal matrix factorizer into 1-versores
-├── shaders/               # Precompiled SPIR-V 1.3+ Vulkan compute kernels
-└── tests/                 # Integration test battery (23 ground-truth test suites)
+│   ├── reduction/
+│   │   ├── mod.rs
+│   │   └── cartan_dieudonne.rs # Orthogonal matrix factorizer into 1-versors
+│   ├── gpu/                 # Embedded SPIR-V shaders & optional Vulkan compute engine
+│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings
+│   ├── serde_interop.rs     # Optional serde JSON null <-> f32::NAN helpers
+│   └── audit/               # Optional 256-bit oracle & 6-regime Cl3Rotor audit suite
+├── shaders/                 # Precompiled SPIR-V 1.1+ Vulkan compute kernels
+├── benches/                 # Criterion & hardware benchmarks (CPU, Vulkan, SP2 scaling)
+└── tests/                   # Integration test battery (31 ground-truth & regression suites)
 ```

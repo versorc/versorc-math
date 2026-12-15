@@ -6,7 +6,7 @@
 // half of numerical computing where per-lane `VrcLine64::add_arbitrary_scale_slow`
 // pays software exponent-alignment overhead:
 //   1. `VrcBlock64` (64 B): Block-Floating-Point with 1 shared `block_scale: i16`
-//      and 14 signed Q2.30 `i32` lanes (4.57 B/elem, single-cycle vector add).
+//      and 14 signed Q3.29 `i32` lanes (4.57 B/elem, single-cycle vector add).
 //   2. `VrcQuire64` (64 B): 448-bit exact two's-complement integer super-accumulator
 //      (`[u64; 7]` spanning 2^-128 .. 2^+319) for bit-exact, order-independent,
 //      catastrophic-cancellation-proof global sums and dot products.
@@ -20,7 +20,7 @@ use super::vrc_line64::{
     VRC_META_ZERO,
 };
 
-/// 64-byte L1 cache-line Block-Floating-Point block: 14 signed Q2.30 lanes sharing one `block_scale`.
+/// 64-byte L1 cache-line Block-Floating-Point block: 14 signed Q3.29 lanes sharing one `block_scale`.
 ///
 /// Layout (64 bytes exact, 0 padding):
 /// - `lanes: [i32; 14]` (56 B, offset 0..55): signed fixed-point mantissas (first 8 aligned to 32 B for AVX2)
@@ -59,24 +59,35 @@ impl VrcBlock64 {
     #[inline]
     pub fn from_f64_slice(values: &[f64; 14], blade: u8) -> Self {
         let mut max_abs = 0.0_f64;
+        let mut had_non_finite = false;
         for &v in values {
             if v.is_finite() {
                 max_abs = max_abs.max(v.abs());
+            } else {
+                had_non_finite = true;
             }
         }
         if max_abs == 0.0 {
-            return Self::zero();
+            let mut z = Self::zero();
+            if had_non_finite {
+                z.meta |= VRC_META_SATURATED;
+            }
+            return z;
         }
 
         // Determine shared exponent so max_abs / 2^block_scale lies in [0.5, 1.0)
         let bits = max_abs.to_bits();
         let exp = (((bits >> 52) & 0x7FF) as i32 - 1023) + 1;
         let block_scale = exp.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        // Scale factor to map into signed Q2.29 (range [-2^29, +2^29])
+        // Scale factor to map into signed Q3.29 (range [-2^29, +2^29])
         let scale_inv = pow2_f64_sub(29 - (block_scale as i32));
 
         let mut lanes = [0i32; 14];
         for i in 0..14 {
+            if !values[i].is_finite() {
+                lanes[i] = 0;
+                continue;
+            }
             let scaled = values[i] * scale_inv;
             lanes[i] = if scaled >= 0.0 {
                 (scaled + 0.5) as i32
@@ -89,7 +100,11 @@ impl VrcBlock64 {
             lanes,
             block_scale,
             blade: blade & 0x0F,
-            meta: 0,
+            meta: if had_non_finite {
+                VRC_META_SATURATED
+            } else {
+                0
+            },
             active_lanes: 14,
         }
     }
@@ -313,16 +328,26 @@ impl VrcQuire64 {
     }
 
     /// Accumulates an IEEE 754 `f64` value directly (via exact mantissa/exponent split).
+    /// Non-finite inputs (`NaN`/`Inf`) are ignored and flag `VRC_META_SATURATED`.
     #[inline]
     pub fn accumulate_f64(&mut self, value: f64) {
-        if value == 0.0 || !value.is_finite() {
+        if value == 0.0 {
+            return;
+        }
+        if !value.is_finite() {
+            self.meta |= VRC_META_SATURATED;
             return;
         }
         let neg = value.is_sign_negative();
         let bits = value.abs().to_bits();
-        let exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
-        let mant53 = (bits & ((1u64 << 52) - 1)) | (1u64 << 52); // 53-bit exact integer
-                                                                 // Value = mant53 * 2^(exp - 52)
+        let biased_exp = ((bits >> 52) & 0x7FF) as i32;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (exp, mant53) = if biased_exp == 0 {
+            (-1022, frac) // IEEE-754 subnormal f64: no implicit leading 1 bit
+        } else {
+            (biased_exp - 1023, frac | (1u64 << 52))
+        };
+        // Value = mant53 * 2^(exp - 52)
         let bit_pos = (exp - 52) - (self.base_exp as i32);
         if bit_pos < -52 {
             self.meta |= VRC_META_PRECISION_DROP;
@@ -357,7 +382,11 @@ impl VrcQuire64 {
     /// Associative tree-reduction merge of two `VrcQuire64` accumulators with matching `base_exp`.
     #[inline]
     pub fn merge(&mut self, other: &Self) {
-        debug_assert_eq!(self.base_exp, other.base_exp);
+        assert_eq!(
+            self.base_exp, other.base_exp,
+            "VrcQuire64::merge requires matching base_exp ({} vs {})",
+            self.base_exp, other.base_exp
+        );
         let mut carry = 0u64;
         for w in 0..7 {
             let (s1, c1) = self.words[w].overflowing_add(other.words[w]);
@@ -418,7 +447,6 @@ impl VrcQuire64 {
         let ti = top as usize;
         let hi_word = mag[ti];
         let lz = hi_word.leading_zeros() as i32;
-        let msb_bit = (ti as i32) * 64 + (63 - lz);
 
         // Extract top 54 bits into f64 cleanly
         let shift_in_top = 63 - lz; // 0..63
@@ -429,7 +457,6 @@ impl VrcQuire64 {
             let combined = (hi_word as f64) * pow2_f64_sub(64) + (mag[ti - 1] as f64);
             combined * pow2_f64_sub(((ti as i32) - 1) * 64 + (self.base_exp as i32))
         };
-        let _ = msb_bit;
         if neg {
             -val_f64
         } else {
@@ -559,5 +586,35 @@ mod tests {
             q_fwd.words, q_rev.words,
             "VrcQuire64 must be bit-exact associative!"
         );
+    }
+
+    #[test]
+    fn test_vrc_quire64_dot_f32_exact_and_sum_f64_exact() {
+        // Empty slices return exact 0.0
+        assert_eq!(VrcQuire64::dot_f32_exact(&[], &[]), 0.0);
+        assert_eq!(VrcQuire64::sum_f64_exact(&[]), 0.0);
+
+        // Cancellation-proof f32 dot product: (1e10 * 1e10) + 1.0 + (-1e10 * 1e10) == 1.0
+        let a = [1.0e10_f32, 1.0, -1.0e10, 0.25];
+        let b = [1.0e10_f32, 1.0, 1.0e10, -2.0];
+        let dot_fwd = VrcQuire64::dot_f32_exact(&a, &b);
+        let a_rev = [0.25_f32, -1.0e10, 1.0, 1.0e10];
+        let b_rev = [-2.0_f32, 1.0e10, 1.0, 1.0e10];
+        let dot_rev = VrcQuire64::dot_f32_exact(&a_rev, &b_rev);
+        assert_eq!(dot_fwd, 0.5);
+        assert_eq!(dot_fwd, dot_rev);
+
+        // Cancellation-proof f64 sum oracle (fails in naive f64: returns 0.0)
+        let vals = [1.0e20_f64, 1.0, -1.0e20, 0.5, -0.125];
+        let vals_rev = [-0.125_f64, 0.5, -1.0e20, 1.0, 1.0e20];
+        assert_eq!(VrcQuire64::sum_f64_exact(&vals), 1.375);
+        assert_eq!(VrcQuire64::sum_f64_exact(&vals_rev), 1.375);
+
+        // Non-finite input sets sticky saturation flag without corrupting accumulated sum
+        let mut q = VrcQuire64::new();
+        q.accumulate_f64(2.5);
+        q.accumulate_f64(f64::NAN);
+        assert_eq!(q.to_f64(), 2.5);
+        assert_ne!(q.meta & VRC_META_SATURATED, 0);
     }
 }

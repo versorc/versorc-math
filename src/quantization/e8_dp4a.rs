@@ -25,7 +25,7 @@
 // ============================================================================
 
 use super::clifford_4bit_dp4a::{f16_to_f32, f32_to_f16, PreparedClifford4Input};
-use crate::lattice::{E8Lattice, E8_DIMENSION};
+use crate::lattice::E8_DIMENSION;
 
 pub const E8_DP4A_PAIR_WEIGHTS: usize = 128;
 pub const E8_DP4A_GROUP_SIZE: usize = 64;
@@ -66,6 +66,51 @@ pub const fn swar_unpack_e8_i8x4(word: u32, bit_shift: u32) -> u32 {
     ((u << 1).wrapping_add(0x7D7D_7D7D)) ^ 0x8080_8080
 }
 
+/// Closest point in the bounded shifted-E8 box `[-2, 1]^8 ∩ D_8` (even coordinate sum).
+///
+/// Guarantees every returned integer vector stays strictly inside `{-2, -1, 0, +1}^8`
+/// (corresponding to 2-bit codes `{0, 1, 2, 3}` / signed `{-3, -1, +1, +3}`) AND satisfies
+/// exact `D_8` even-sum parity without post-projection clamping breaking parity.
+#[inline]
+fn project_to_d8_box(x: &[f32; E8_DIMENSION]) -> [i32; E8_DIMENSION] {
+    let mut f = [0i32; E8_DIMENSION];
+    let mut sum = 0i32;
+    for i in 0..E8_DIMENSION {
+        let rounded = x[i].round().clamp(-2.0, 1.0) as i32;
+        f[i] = rounded;
+        sum += rounded;
+    }
+    if (sum & 1) != 0 {
+        // Choose the coordinate whose legal ±1 flip inside [-2, 1] minimizes squared error delta:
+        // delta_err = (x[i] - candidate)^2 - (x[i] - f[i])^2 = 1 - 2 * step * (x[i] - f[i]).
+        let mut best_idx = 0usize;
+        let mut best_cand = f[0];
+        let mut best_delta = f32::INFINITY;
+        for i in 0..E8_DIMENSION {
+            let fi = f[i];
+            let diff = x[i] - (fi as f32);
+            if fi < 1 {
+                let delta = 1.0 - 2.0 * diff;
+                if delta < best_delta {
+                    best_delta = delta;
+                    best_idx = i;
+                    best_cand = fi + 1;
+                }
+            }
+            if fi > -2 {
+                let delta = 1.0 + 2.0 * diff;
+                if delta < best_delta {
+                    best_delta = delta;
+                    best_idx = i;
+                    best_cand = fi - 1;
+                }
+            }
+        }
+        f[best_idx] = best_cand;
+    }
+    f
+}
+
 #[inline]
 fn quantize_e8_group64_step(w: &[f32; 64], half_step: f32) -> ([u8; 64], f32) {
     // Lattice unit spacing is `step = 2 * half_step`, so levels `{-1.5, -0.5, +0.5, +1.5} * step`
@@ -80,14 +125,14 @@ fn quantize_e8_group64_step(w: &[f32; 64], half_step: f32) -> ([u8; 64], f32) {
         let base = blk * E8_DIMENSION;
         let mut shifted = [0.0f32; E8_DIMENSION];
         for d in 0..E8_DIMENSION {
-            // Clamp inside the representable shifted D8 cube [-2.0, +1.0] before Conway-Sloane
-            // projection so extreme outliers don't flip parity on an unrelated coordinate.
+            // Clamp inside the representable shifted D8 cube [-2.0, +1.0] before bounded
+            // Conway-Sloane projection so extreme outliers don't flip parity on an unrelated coordinate.
             shifted[d] = (w[base + d] * inv_step - 0.5).clamp(-2.0, 1.0);
         }
-        let p_int = E8Lattice::project_to_d8(&shifted);
+        let p_int = project_to_d8_box(&shifted);
         for d in 0..E8_DIMENSION {
             // p_int in {-2, -1, 0, 1} -> p_int + 0.5 in {-1.5, -0.5, +0.5, +1.5} -> q in {0,1,2,3}
-            let q = (p_int[d] + 2).clamp(0, 3) as u8;
+            let q = (p_int[d] + 2) as u8;
             codes[base + d] = q;
             let q_signed = (2 * (q as i32) - 3) as f32;
             dot_wq += w[base + d] * q_signed;
@@ -154,7 +199,7 @@ fn pack_e8_group64_refined(w: &[f32; 64]) -> (u16, [u32; 4]) {
 
         let (c2, hs2) = quantize_e8_group64_step(w, hs1);
         let f2 = f32_to_f16(hs2);
-        let s2 = f16_to_f32(f2).max(1e-8);
+        let s2 = f16_to_f32(f2);
         let sse2 = e8_group64_sse(w, &c2, s2);
         if sse2 < best_sse {
             best_sse = sse2;
@@ -162,12 +207,14 @@ fn pack_e8_group64_refined(w: &[f32; 64]) -> (u16, [u32; 4]) {
             best_codes = c2;
         }
 
-        let (c3, _) = quantize_e8_group64_step(w, s2);
-        let sse3 = e8_group64_sse(w, &c3, s2);
-        if sse3 < best_sse {
-            best_sse = sse3;
-            best_f16 = f2;
-            best_codes = c3;
+        if s2 > 0.0 {
+            let (c3, _) = quantize_e8_group64_step(w, s2);
+            let sse3 = e8_group64_sse(w, &c3, s2);
+            if sse3 < best_sse {
+                best_sse = sse3;
+                best_f16 = f2;
+                best_codes = c3;
+            }
         }
     }
 
@@ -374,7 +421,17 @@ fn dot_e8_group64_prepared_scalar(codes: &[u32; 4], x_lo: &[i8; 32], x_hi: &[i8;
 #[inline]
 pub fn dot_row_e8_dp4a_prepared(row_bytes: &[u8], prep: &PreparedClifford4Input) -> f32 {
     let pairs = prep.padded_cols / E8_DP4A_PAIR_WEIGHTS;
-    debug_assert_eq!(row_bytes.len(), pairs * E8_DP4A_PAIR_BYTES);
+    assert_eq!(
+        row_bytes.len(),
+        pairs * E8_DP4A_PAIR_BYTES,
+        "row_bytes length mismatch for E8-DP4A"
+    );
+    let groups = pairs * 2;
+    assert!(
+        prep.scales.len() >= groups && prep.q8_lo.len() >= groups && prep.q8_hi.len() >= groups,
+        "PreparedClifford4Input buffer length too short for {} groups",
+        groups
+    );
     let mut sum = 0.0f32;
     for p in 0..pairs {
         let off = p * E8_DP4A_PAIR_BYTES;
@@ -401,8 +458,8 @@ pub fn matvec_e8_dp4a_prepared(
     out: &mut [f32],
 ) {
     let row_bytes = (prep.padded_cols / E8_DP4A_PAIR_WEIGHTS) * E8_DP4A_PAIR_BYTES;
-    debug_assert!(weights_bytes.len() >= rows * row_bytes);
-    debug_assert!(out.len() >= rows);
+    assert!(weights_bytes.len() >= rows * row_bytes);
+    assert!(out.len() >= rows);
     for r in 0..rows {
         let slice = &weights_bytes[r * row_bytes..(r + 1) * row_bytes];
         out[r] = dot_row_e8_dp4a_prepared(slice, prep);
@@ -417,7 +474,7 @@ pub fn matvec_e8_dp4a_bytes_prerotated(
     x_rot: &[f32],
     out: &mut [f32],
 ) {
-    debug_assert_eq!(x_rot.len(), padded_cols);
+    assert_eq!(x_rot.len(), padded_cols);
     let prep = PreparedClifford4Input::from_prerotated(&x_rot[..padded_cols]);
     matvec_e8_dp4a_prepared(weights_bytes, rows, &prep, out);
 }
@@ -501,5 +558,74 @@ mod tests {
             d_direct,
             d_prep
         );
+
+        // Verify exact FP32 dot matches unpacked dot product
+        let dot_f32_direct = pair.dot_128_f32(&x);
+        let dot_f32_ref: f32 = w_hat.iter().zip(x.iter()).map(|(a, b)| a * b).sum();
+        assert!((dot_f32_direct - dot_f32_ref).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_e8_dp4a_d8_parity_under_outliers_and_matvec_api() {
+        // 1. Extreme clamped outlier pattern that previously broke D8 even-sum parity
+        let mut w_out = [0.0f32; 128];
+        for blk in 0..16 {
+            w_out[blk * 8] = 100.0;
+            w_out[blk * 8 + 1] = 100.0;
+            w_out[blk * 8 + 2] = 100.0;
+        }
+        let pair_out = E8Dp4aPair128::pack_128_refined(&w_out);
+        for codes in [&pair_out.g0_codes, &pair_out.g1_codes] {
+            let mut q = [0i32; 64];
+            for (j, &word) in codes.iter().enumerate() {
+                let base = j * 16;
+                for shift in 0..4u32 {
+                    let bytes = swar_unpack_e8_i8x4(word, shift * 2).to_le_bytes();
+                    for k in 0..4 {
+                        let signed = bytes[k] as i8 as i32; // in {-3, -1, +1, +3}
+                        q[base + (shift as usize) * 4 + k] = (signed - 1) / 2; // in {-2, -1, 0, +1}
+                    }
+                }
+            }
+            for blk in 0..8 {
+                let sum: i32 = q[blk * 8..(blk + 1) * 8].iter().sum();
+                assert_eq!(
+                    sum & 1,
+                    0,
+                    "Block {blk} violated D8 even-sum parity (sum = {sum})"
+                );
+            }
+        }
+
+        // 2. Zero-weight block reconstructs to exact 0.0
+        let zero_pair = E8Dp4aPair128::pack_128_refined(&[0.0f32; 128]);
+        let mut zero_out = [1.0f32; 128];
+        zero_pair.unpack_128(&mut zero_out);
+        assert!(zero_out.iter().all(|&v| v == 0.0));
+
+        // 3. Multi-row, multi-pair matvec_e8_dp4a_bytes_prerotated & slice_to_le_bytes parity
+        let rows = 4usize;
+        let cols = 256usize;
+        let mut pairs = Vec::with_capacity(rows * 2);
+        for r in 0..rows {
+            for p in 0..2 {
+                let mut blk = [0.0f32; 128];
+                for (i, dst) in blk.iter_mut().enumerate() {
+                    let t = ((r * 2 + p) * 128 + i) as f32 * 0.13;
+                    *dst = t.sin() * 0.8 + (t * 0.37).cos() * 0.4;
+                }
+                pairs.push(E8Dp4aPair128::pack_128_refined(&blk));
+            }
+        }
+        let bytes = E8Dp4aPair128::slice_to_le_bytes(&pairs);
+        let x: Vec<f32> = (0..cols).map(|i| ((i as f32) * 0.09).cos()).collect();
+        let mut out_mv = vec![0.0f32; rows];
+        matvec_e8_dp4a_bytes_prerotated(&bytes, rows, cols, &x, &mut out_mv);
+        for r in 0..rows {
+            let x0: &[f32; 128] = x[0..128].try_into().unwrap();
+            let x1: &[f32; 128] = x[128..256].try_into().unwrap();
+            let expected = pairs[r * 2].dot_128_q8(x0) + pairs[r * 2 + 1].dot_128_q8(x1);
+            assert!((out_mv[r] - expected).abs() < 1e-4);
+        }
     }
 }

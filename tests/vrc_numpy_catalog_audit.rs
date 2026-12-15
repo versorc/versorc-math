@@ -332,4 +332,28 @@ fn test_numpy_catalog_parity_and_precision_vs_ieee754() {
     assert_ne!(div_zero.audit_meta_or() & VRC_META_ZERO, 0);
     let sqrt_neg = vs.sqrt(); // lane 0 is -3.0
     assert_ne!(sqrt_neg.audit_meta_or() & VRC_META_DOMAIN_ERR, 0);
+
+    // 8. Euclidean 2-blade & 3-blade inverse sign: B * B^-1 == +1 and B / B == +1 (not -1)
+    let biv = VrcLine64::from_f64_slice(&[2.0; 8], &[0x03; 8]); // 2 * e12
+    let inv_biv = biv.reciprocal();
+    let prod = biv.geo_mul(&inv_biv);
+    let quot = biv.div(&biv);
+    for i in 0..8 {
+        assert_eq!(prod.blades[i], 0x00, "e12 * e12^-1 must be +1 scalar");
+        assert!((prod.to_f64_array()[i] - 1.0).abs() < 1e-8);
+        assert_eq!(quot.blades[i], 0x00, "e12 / e12 must be +1 scalar");
+        assert!((quot.to_f64_array()[i] - 1.0).abs() < 1e-8);
+    }
+
+    // 9. tanh safe clamping for |x| > 20 without scale saturation
+    let extreme = VrcLine64::from_f64_slice(
+        &[-100.0, -50.0, -25.0, 0.0, 25.0, 50.0, 100.0, 500.0],
+        &masks,
+    );
+    let th = extreme.tanh();
+    assert_eq!(th.audit_meta_or() & versorc_math::VRC_META_SATURATED, 0);
+    let th_vals = th.to_f64_array();
+    assert!((th_vals[0] - (-1.0)).abs() < 1e-6);
+    assert!((th_vals[3]).abs() < 1e-6);
+    assert!((th_vals[7] - 1.0).abs() < 1e-6);
 }

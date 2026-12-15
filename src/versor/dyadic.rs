@@ -29,6 +29,7 @@ impl DyadicWalshVersor {
     /// Constructs a dyadic versor for dimension `dim`.
     /// Operates in block-diagonal Walsh-Hadamard blocks if `dim` is not a power of 2.
     pub fn new(dim: usize, seed: u64) -> Self {
+        assert!(dim > 0, "DyadicWalshVersor dimension must be non-zero");
         let block_size = if dim.is_power_of_two() {
             dim
         } else {
@@ -116,6 +117,7 @@ impl DyadicWalshVersor {
     #[inline]
     pub fn fwht_scalar(data: &mut [f32]) {
         let n = data.len();
+        assert!(n.is_power_of_two(), "Slice length must be a power of 2");
         let mut h = 1;
         while h < n {
             for i in (0..n).step_by(h * 2) {

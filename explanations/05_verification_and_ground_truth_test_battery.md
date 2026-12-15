@@ -34,7 +34,7 @@ The test suite in `tests/` executes the following targeted suites:
    - Tests composition of rotors: $(R_2 R_1) x (R_2 R_1)^\sim = R_2 (R_1 x \widetilde{R}_1) \widetilde{R}_2$.
    - Confirms angle and norm invariance under 10,000 randomized 3D/4D test vectors.
 4. **`test_householder_cascade.rs`**:
-   - Decomposes a random orthogonal $8 \times 8$ and $64 \times 64$ matrix into Householder 1-versores and asserts numerical equivalence against standard matrix multiplication.
+   - Decomposes a random orthogonal $8 \times 8$ and $64 \times 64$ matrix into Householder 1-versors and asserts numerical equivalence against standard matrix multiplication.
 5. **`test_e8_lattice_roots.rs`**:
    - Enumerates all 240 minimal vectors of $E_8$.
    - Asserts even coordinate sum for $D_8$ components and even negative-sign count for $(D_8 + \frac{1}{2}\mathbf{1})$ components.

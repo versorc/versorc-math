@@ -206,10 +206,8 @@ fn main() {
             (2, 7)
         } else if no < 1200 {
             (1, 5)
-        } else if no < 3000 {
-            (1, 3)
         } else {
-            (1, 2)
+            (1, 3)
         };
 
         let faer_mt_ms = bench_median_ms(warmup, iters, || {
@@ -251,7 +249,6 @@ fn main() {
             trace_tol: 2e-9,
             parallel: true,
         };
-        let mut last_res9 = None;
         let sp2_9_mt_ms = bench_median_ms(warmup, iters, || {
             let res = sp2_purify_bcsr(
                 &ds.fock,
@@ -261,8 +258,16 @@ fn main() {
                 &cfg_9_mt,
                 &mut ws,
             );
-            last_res9 = Some(res);
+            black_box(res);
         });
+        let res9 = sp2_purify_bcsr(
+            &ds.fock,
+            &ds.atom_orb_offsets,
+            no,
+            n_occ,
+            &cfg_9_mt,
+            &mut ws,
+        );
 
         let cfg_8_1t = Sp2Config {
             parallel: false,
@@ -280,7 +285,6 @@ fn main() {
             black_box(res);
         });
 
-        let res9 = last_res9.unwrap();
         let tr_pf_exact: f64 = ds
             .p_exact
             .iter()

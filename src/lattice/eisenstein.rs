@@ -21,34 +21,34 @@ pub struct EisensteinA3Lattice;
 
 impl EisensteinA3Lattice {
     /// Generates all 12 minimal root / kissing neighbors of the A3 lattice at unit distance:
-    /// D_{A_3}^2(u, v, w) == 1.
+    /// `D_{A_3}^2(u, v, w) == 1` and `||to_euclidean(u, v, w)||^2 == 1.0`.
     pub fn generate_12_neighbors() -> [[i32; 3]; EISENSTEIN_KISSING_NUMBER] {
         [
-            // Permutations of (+-1, 0, 0) in basis
+            // Basis vectors and their negatives (6 neighbors)
             [1, 0, 0],
             [-1, 0, 0],
             [0, 1, 0],
             [0, -1, 0],
             [0, 0, 1],
             [0, 0, -1],
-            // Pairwise shared edges with D_{A_3}^2 == 1
+            // Shared FCC edges with ||u b1 + v b2 + w b3||^2 == 1 (6 neighbors)
             [1, 1, 0],
             [-1, -1, 0],
             [1, 0, 1],
             [-1, 0, -1],
-            [0, 1, 1],
-            [0, -1, -1],
+            [1, 1, 1],
+            [-1, -1, -1],
         ]
     }
 
-    /// Computes the exact discrete lattice squared distance D_{A_3}^2 in the rhombohedral basis:
-    /// D_{A_3}^2 = \Delta u^2 + \Delta v^2 + \Delta w^2 - \Delta u \Delta v - \Delta u \Delta w - \Delta v \Delta w
+    /// Computes the exact discrete lattice squared distance `D_{A_3}^2` matching `to_euclidean`:
+    /// `D_{A_3}^2 = du^2 + dv^2 + dw^2 - du*dv - du*dw` (since `b1.b2 = b1.b3 = -1/2`, `b2.b3 = 0`).
     #[inline(always)]
     pub fn distance_sq(du: i32, dv: i32, dw: i32) -> i64 {
         let u = du as i64;
         let v = dv as i64;
         let w = dw as i64;
-        (u * u) + (v * v) + (w * w) - (u * v) - (u * w) - (v * w)
+        (u * u) + (v * v) + (w * w) - (u * v) - (u * w)
     }
 
     /// Converts discrete Eisenstein (u, v, w) coordinates into continuous Euclidean 3D coordinates (x, y, z):
@@ -68,22 +68,51 @@ impl EisensteinA3Lattice {
         [x, y, z]
     }
 
-    /// Converts continuous Euclidean 3D coordinates (x, y, z) to the nearest discrete
-    /// Eisenstein (u, v, w) lattice point:
-    /// - w = round(z * sqrt(3/2))
-    /// - v = round(y * (2/sqrt(3)) + w / 3)
-    /// - u = round(x + 0.5 * v + 0.5 * w)
+    /// Converts continuous Euclidean 3D coordinates `(x, y, z)` to the exact globally nearest
+    /// discrete Eisenstein `A_3` (`FCC`) lattice point `(u, v, w)` via the Conway-Sloane `O(1)`
+    /// `A_3 ~= D_3` isometric decoder (`a^2 + b^2 + c^2 = 2(x^2 + y^2 + z^2)`).
     #[inline]
     pub fn from_euclidean(x: f32, y: f32, z: f32) -> [i32; 3] {
-        let w_f = z * SQRT3_DIV2_INV;
-        let w = w_f.round() as i32;
+        // Exact orthogonal map sqrt(2) * Q: R^3 -> R^3 carrying A_3 onto D_3 = {(a,b,c) in Z^3 : 2 | (a+b+c)}:
+        //   a = x - y / sqrt(3) - z * sqrt(2/3)
+        //   b = x + y / sqrt(3) + z * sqrt(2/3)
+        //   c = 2*y / sqrt(3)   - z * sqrt(2/3)
+        let y_inv_sqrt3 = y * (0.5f32 * RATIO_2_SQRT3);
+        let z_sqrt2_3 = z * SQRT2_DIV3;
+        let coords = [
+            x - y_inv_sqrt3 - z_sqrt2_3,
+            x + y_inv_sqrt3 + z_sqrt2_3,
+            y * RATIO_2_SQRT3 - z_sqrt2_3,
+        ];
 
-        let v_f = y * RATIO_2_SQRT3 + (w as f32) / 3.0f32;
-        let v = v_f.round() as i32;
+        // Nearest point in D_3: round each coord; if sum is odd, flip coord with largest rounding error.
+        let mut f = [
+            coords[0].round() as i32,
+            coords[1].round() as i32,
+            coords[2].round() as i32,
+        ];
+        if ((f[0].wrapping_add(f[1]).wrapping_add(f[2])) & 1) != 0 {
+            let e0 = (coords[0] - f[0] as f32).abs();
+            let e1 = (coords[1] - f[1] as f32).abs();
+            let e2 = (coords[2] - f[2] as f32).abs();
+            let idx = if e0 >= e1 && e0 >= e2 {
+                0
+            } else if e1 >= e2 {
+                1
+            } else {
+                2
+            };
+            if coords[idx] >= f[idx] as f32 {
+                f[idx] += 1;
+            } else {
+                f[idx] -= 1;
+            }
+        }
 
-        let u_f = x + 0.5f32 * (v as f32) + 0.5f32 * (w as f32);
-        let u = u_f.round() as i32;
-
+        // Exact inverse isomorphism D_3 -> A_3: u = b, v = (b - a + c) / 2, w = (b - a - c) / 2
+        let u = f[1];
+        let v = (f[1] - f[0] + f[2]) / 2;
+        let w = (f[1] - f[0] - f[2]) / 2;
         [u, v, w]
     }
 

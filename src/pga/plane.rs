@@ -138,7 +138,7 @@ impl PgaPlane {
         )
     }
 
-    /// Computes the intersection line (meet product \vee) between two planes.
+    /// Computes the intersection line (meet product `\wedge`) between two planes.
     #[inline]
     pub fn meet(&self, other: &Self) -> PgaLine {
         // Line bivector = P1 ^ P2 in dual space:

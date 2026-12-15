@@ -40,7 +40,7 @@ impl AlignedVec64 {
         let layout = Layout::from_size_align(byte_len, CACHE_LINE_BYTES).expect("Invalid layout");
         let ptr = unsafe { alloc_zeroed(layout) as *mut f64 };
         if ptr.is_null() {
-            panic!("Failed to allocate 64-byte aligned buffer of {} f64s", len);
+            std::alloc::handle_alloc_error(layout);
         }
         Self {
             ptr,
@@ -165,9 +165,19 @@ impl BcsrBlockMatrix {
         parallel: bool,
         ws: &mut BcsrSp2Workspace,
     ) -> Self {
+        assert!(
+            atom_orb_offsets.len() >= 2,
+            "atom_orb_offsets must contain at least 2 entries (1 atom)"
+        );
         let n_atoms = atom_orb_offsets.len() - 1;
         let n_orbs = *atom_orb_offsets.last().unwrap() as usize;
         assert_eq!(fock.len(), n_orbs * n_orbs);
+        assert!(
+            ws.n_atoms >= n_atoms && ws.row_cols.len() >= n_atoms && ws.row_vals.len() >= n_atoms,
+            "BcsrSp2Workspace too small for {} atoms (workspace has {})",
+            n_atoms,
+            ws.n_atoms
+        );
 
         let inv_span = 1.0 / (eps_max - eps_min).max(1e-12);
         let tau_sq = tau * tau;
@@ -184,12 +194,9 @@ impl BcsrBlockMatrix {
             rv.clear();
             let r0 = atom_orb_offsets[i] as usize;
             let r1 = atom_orb_offsets[i + 1] as usize;
-            let di = r1 - r0;
             for j in 0..n_atoms {
                 let c0 = atom_orb_offsets[j] as usize;
                 let c1 = atom_orb_offsets[j + 1] as usize;
-                let dj = c1 - c0;
-                let blen = di * dj;
                 let start_len = rv.len();
                 let mut norm_sq = 0.0f64;
                 for r in r0..r1 {
@@ -209,7 +216,6 @@ impl BcsrBlockMatrix {
                 } else {
                     rv.truncate(start_len);
                 }
-                let _ = blen;
             }
         };
 
@@ -282,6 +288,10 @@ impl BcsrBlockMatrix {
         eps_max: f64,
         tau: f64,
     ) -> Self {
+        assert!(
+            atom_orb_offsets.len() >= 2,
+            "atom_orb_offsets must contain at least 2 entries (1 atom)"
+        );
         let n_atoms = atom_orb_offsets.len() - 1;
         let n_orbs = *atom_orb_offsets.last().unwrap() as usize;
         assert_eq!(fock.len(), n_orbs * n_orbs);
@@ -294,7 +304,7 @@ impl BcsrBlockMatrix {
         for i in 0..n_atoms {
             let d = (atom_orb_offsets[i + 1] - atom_orb_offsets[i]) as usize;
             max_atom_dim = max_atom_dim.max(d);
-            atom_dims.push(d as u8);
+            atom_dims.push(u8::try_from(d).expect("atom dim exceeds u8"));
         }
 
         let mut row_ptr = Vec::with_capacity(n_atoms + 1);
@@ -604,6 +614,27 @@ impl BcsrSp2Workspace {
         }
     }
 
+    #[inline]
+    fn assert_compatible(&self, x_cur: &BcsrBlockMatrix, x_next: &BcsrBlockMatrix) {
+        assert_eq!(
+            x_cur.n_atoms, self.n_atoms,
+            "x_cur.n_atoms ({}) != workspace.n_atoms ({})",
+            x_cur.n_atoms, self.n_atoms
+        );
+        assert_eq!(
+            x_next.n_atoms, self.n_atoms,
+            "x_next.n_atoms ({}) != workspace.n_atoms ({})",
+            x_next.n_atoms, self.n_atoms
+        );
+        let needed_stride = x_cur.max_atom_dim * x_cur.max_atom_dim;
+        assert!(
+            !self.spas.is_empty() && needed_stride <= self.spas[0].slot_stride,
+            "BcsrSp2Workspace slot_stride ({}) too small for max_atom_dim^2 ({})",
+            self.spas.first().map(|s| s.slot_stride).unwrap_or(0),
+            needed_stride
+        );
+    }
+
     /// Executes one fused Niklasson SP2 step (`X_{next} = prune(X^2 or 2X - X^2, tau)`).
     /// Explores strictly the upper triangle (`j >= i`) and mirrors into full symmetric BCSR.
     pub fn step_sp2_fused(
@@ -614,6 +645,7 @@ impl BcsrSp2Workspace {
         tau: f64,
         parallel: bool,
     ) -> (f64, f64) {
+        self.assert_compatible(x_cur, x_next);
         let na = self.n_atoms;
         let n_workers = if parallel && na >= 16 && self.spas.len() > 1 {
             self.spas.len().min(na / 8).max(1)
@@ -681,6 +713,7 @@ impl BcsrSp2Workspace {
         trace_tol: f64,
         parallel: bool,
     ) -> (usize, bool, f64, f64) {
+        self.assert_compatible(x_cur, x_next);
         let na = self.n_atoms;
         let tau_sq = tau * tau;
         let use_avx2 = self.use_avx2_fma;

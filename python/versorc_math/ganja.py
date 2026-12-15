@@ -116,7 +116,11 @@ def to_ganja_payload(obj: Any) -> Dict[str, Any]:
         }
         if raw is not None:
             payload["basis"] = list(CGA3D_NULL_VECTOR_BASIS)
-            payload["coefficients"] = raw
+            # PyCgaSphere::to_list() returns [x, y, z, no, ni]; reorder to (no, e1, e2, e3, ni).
+            if len(raw) == 5:
+                payload["coefficients"] = [raw[3], raw[0], raw[1], raw[2], raw[4]]
+            else:
+                payload["coefficients"] = raw
         return payload
 
     if type_name == "CgaCircle":

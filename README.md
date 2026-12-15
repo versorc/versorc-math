@@ -28,7 +28,7 @@
 [![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/versorc/versorc-math/pulls)
 
-**VERSORC-MATH** is a low-level **Clifford Geometric Algebra (GA)**, **64-Byte DOP Versor Kernel (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, and **Geometric Quantization** engine written in pure Rust with zero required runtime dependencies. It provides **PyO3** native Python bindings with zero-copy PEP 3118 buffer interoperability (compatible with external tools such as `numpy` and JSON schemas for `ganja.js` without bundling them) and optional hardware **Vulkan compute shaders**.
+**VERSORC-MATH** is a low-level **Clifford Geometric Algebra (GA)**, **64-Byte DOP Versor Kernel (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, **Linear-Scaling Quantum Chemistry (`Cl3Rotor`, `CgaSphere64`, $O(N)$ BCSR SP2)**, and **Geometric Quantization** engine written in pure Rust with zero required runtime dependencies. It provides **PyO3** native Python bindings with zero-copy PEP 3118 buffer interoperability (compatible with external tools such as `numpy` and JSON schemas for `ganja.js` without bundling them) and optional hardware **Vulkan compute shaders**.
 
 Released under the **Apache License 2.0**.
 
@@ -41,12 +41,13 @@ Released under the **Apache License 2.0**.
 4. [Mathematical Foundations & Signatures](#mathematical-foundations--signatures)
 5. [Quickstart Guides](#quickstart-guides)
 6. [Backend Math Kernel: `VrcLine64` (64-Byte DOP Clifford Engine)](#backend-math-kernel-vrcline64-64-byte-dop-clifford-engine)
-7. [Integrating `versorc-math` as a Low-Level Mathematical Backend](#integrating-versorc-math-as-a-low-level-mathematical-backend)
-8. [Hardware & Microarchitectural Benchmarks](#hardware--microarchitectural-benchmarks)
-9. [Vulkan Compute Shaders](#vulkan-compute-shaders)
-10. [Collaboration & Contact](#collaboration--contact)
-11. [Citation](#citation)
-12. [License](#license)
+7. [Linear-Scaling Quantum Chemistry & Rotor Basis (`rotor_basis`, `CgaSphere64`, `sp2`)](#linear-scaling-quantum-chemistry--rotor-basis-rotor_basis-cgasphere64-sp2)
+8. [Integrating `versorc-math` as a Low-Level Mathematical Backend](#integrating-versorc-math-as-a-low-level-mathematical-backend)
+9. [Hardware & Microarchitectural Benchmarks](#hardware--microarchitectural-benchmarks)
+10. [Vulkan Compute Shaders](#vulkan-compute-shaders)
+11. [Collaboration & Contact](#collaboration--contact)
+12. [Citation](#citation)
+13. [License](#license)
 
 ---
 
@@ -86,8 +87,9 @@ Every algorithm and operator in `versorc-math` is strictly grounded in establish
 * **3D Conformal Geometric Algebra ($\mathcal{Cl}_{4,1}$)**: Dorst, Fontijne & Mann (2007), Hestenes (2001), Li et al. (2001).
 * **4D Spacetime Algebra & Lounesto Spinors ($\mathcal{Cl}_{1,3}$)**: Lounesto (2001), Doran & Lasenby (2003), Rodrigues & Oliveira (2007).
 * **Gosset $E_8$ Root Lattice & Fast Decoding**: Conway & Sloane (1999), Coxeter (1973), Bourbaki (1968).
-* **TurboQuant & Dyadic Versors**: Max (1960), Lloyd (1982), Walsh (1923), Ailon & Chazelle (2006).
+* **TurboQuant, Dyadic Versors & Context Extension**: Max (1960), Lloyd (1982), Walsh (1923), Ailon & Chazelle (2006), Peng et al. (2023, YaRN), Zandieh et al. (2025, TurboQuant / QJL).
 * **Conformal Hyperbolic Geometry ($\mathbb{B}^d$)**: Ungar (2008), Ratcliffe (2019), Beltrami (1868), Klein (1871).
+* **$O(N)$ Spectral Purification (SP2)**: Niklasson (2002), Gustavson (1978).
 
 > [!TIP]
 > An exhaustive academic bibliography with detailed theorem citations and source mapping is cataloged in [explanations/08_canonical_literature_and_theoretical_foundations.md](explanations/08_canonical_literature_and_theoretical_foundations.md).
@@ -242,7 +244,7 @@ Add to your `Cargo.toml`:
 versorc-math = "0.2.0"
 
 # Optional features:
-# versorc-math = { version = "0.2.0", features = ["vulkan", "python", "bytemuck"] }
+# versorc-math = { version = "0.2.0", features = ["vulkan", "python", "bytemuck", "serde", "audit"] }
 ```
 
 Basic Rust example:
@@ -341,13 +343,27 @@ Reproduce on your own hardware via `cargo test --release --test precision_audit 
 
 ---
 
+## Linear-Scaling Quantum Chemistry & Rotor Basis (`rotor_basis`, `CgaSphere64`, `sp2`)
+
+In addition to fixed-point DOP kernels and LLM quantization, `versorc-math` provides double-precision geometric and linear-scaling primitives validated against Fortran MOPAC 23.2.5 and `faer`:
+
+| Module / Primitive | Key APIs | Purpose & Verified Highlights |
+| :--- | :--- | :--- |
+| **`versorc_math::rotor_basis`** | `Cl3Rotor`, `mopac_p_from_vec_with_r`, `mopac_pd_from_vec_with_r`, `align_z_to_vec_batch_soa` | Zero-trigonometry $\mathrm{Cl}(3,0)$ rotors for $L=1$ ($p$) and $L=2$ ($d$) two-center integrals and analytical Lie-algebra gradients; cancellation-free antiparallel pole handling (`uz < -0.5`) with strict $SO(2)$ gauge consistency. See [explanations/09_mopac_rs_versor_crossover.md](explanations/09_mopac_rs_versor_crossover.md). |
+| **`versorc_math::cga` (`f64`)** | `CgaPoint64`, `CgaSphere64`, `CgaCircle64` | Double-precision $\mathcal{Cl}(4,1)$ zero-`sqrt` sphere containment, radical-plane 2-sphere circle intersections, and algebraic 3-sphere point-pair meets for molecular solvation cavities (COSMO). |
+| **`versorc_math::sp2`** | `BcsrBlockMatrix`, `BcsrSp2Workspace`, `sp2_purify_bcsr`, `solve_sp2_bcsr`, `Sp2Config` | Zero-runtime-dependency $O(N)$ Block-Compressed Sparse Row (64 B aligned `AlignedVec64`) Niklasson SP2 spectral purification with Gustavson SpGEMM, dynamic Frobenius block pruning ($\tau = 10^{-9}$ default), persistent `Barrier` pool, and safe AVX2+FMA `*_auto` dispatch (`11.10x` over multithreaded `faer` at `4,506` orbitals). See [explanations/10_hyperbolic_sp2_mvp.md](explanations/10_hyperbolic_sp2_mvp.md). |
+| **`versorc_math::audit`** (`--features audit`) | `run_rotor_basis_audit`, `oracle_align_z_to_unit_vec` | 6-regime numerical & cross-ISA audit suite backed by a 256-bit `dashu-float` reference oracle (`cargo test --release --features audit --test test_rotor_audit`). |
+| **`versorc_math::serde_interop`** (`--features serde`) | `de_f32_nan_or_null`, `ser_f32_nan_as_null`, `de_vec_f32_nan_or_null`, `ser_vec_f32_nan_as_null` | JSON `null <-> f32::NAN` interop helpers alongside `Serialize`/`Deserialize` derives on `VrcLine64`, `VrcBlock64`, `VrcQuire64`, `PoincarePoint`, and `CayleyKleinSpace`. |
+
+---
+
 ## Integrating `versorc-math` as a Low-Level Mathematical Backend
 
-`versorc-math` compiles with **zero required runtime dependencies** (`vulkan` and `python` are opt-in feature flags; benchmark rivals live strictly in `[dev-dependencies]`). Its `#[repr(C, align(64))]` data structures are designed to serve as a drop-in mathematical backend across ecosystems:
+`versorc-math` compiles with **zero required runtime dependencies** (`vulkan`, `python`, `bytemuck`, `serde`, and `audit` are opt-in feature flags; benchmark rivals live strictly in `[dev-dependencies]`). All SIMD kernels provide safe runtime-dispatched `*_auto` wrappers (`matvec_clifford_3bit_auto`, `dot_clifford_3bit_cache_line_auto`, `process_row_gustavson_auto`, `cpu_supports_avx2_fma`) with portable scalar fallback on non-AVX2 hosts. Its `#[repr(C, align(64))]` data structures are designed to serve as a drop-in mathematical backend across ecosystems:
 
 | Target Ecosystem | Integration Path | Key Primitive / ABI |
 | :--- | :--- | :--- |
-| **Rust Crates & Engines** | `versorc-math = "0.1"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `PgaMotor`, `CgaSphere`, `PoincarePoint`) |
+| **Rust Crates & Engines** | `versorc-math = "0.2.0"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `BcsrBlockMatrix`) |
 | **C / C++ / Simulators** | Shared/static library (`cdylib` / `staticlib`) + `cbindgen` | `VrcLine64`, `VrcRotor3DBatch8`, `VrcVec3Batch8` are `#[repr(C)]` (`align(64)`) for zero-copy FFI |
 | **Python / NumPy / PyTorch** | Native wheel via `pip install versorc-math` (PyO3 + Maturin) | Zero-copy PEP 3118 `VersorBufferF32` compatible with `numpy.asarray(...)` |
 | **Vulkan / GPU Pipelines** | `features = ["vulkan"]` or embedded SPIR-V binaries | Precompiled `.spv` compute kernels + `ash` dispatchers |

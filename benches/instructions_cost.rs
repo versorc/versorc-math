@@ -18,20 +18,10 @@ use wide::{f32x8, f64x4};
 
 const N_BLOCKS: usize = 4096; // 256 KB working set per VrcLine64 array (stresses L1/L2)
 
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct WideF32Block8 {
-    blades: [u8; 8],
-    vals: f32x8,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct WideF64Block8 {
-    blades: [u8; 8],
-    lo: f64x4,
-    hi: f64x4,
-}
+// True zero-padding SoA footprints: VrcLine64 = 64 B, f32x8+blades = 40 B, f64x4x2+blades = 72 B.
+const _: () = assert!(std::mem::size_of::<VrcLine64>() == 64);
+const _: () = assert!(std::mem::size_of::<[u8; 8]>() + std::mem::size_of::<f32x8>() == 40);
+const _: () = assert!(std::mem::size_of::<[u8; 8]>() + 2 * std::mem::size_of::<f64x4>() == 72);
 
 #[inline(never)]
 fn kernel_vrc_line64_avx2(a: &[VrcLine64], b: &[VrcLine64], out: &mut [VrcLine64]) {
@@ -49,23 +39,37 @@ fn kernel_vrc_line64_avx2(a: &[VrcLine64], b: &[VrcLine64], out: &mut [VrcLine64
 }
 
 #[inline(never)]
-fn kernel_wide_f32x8_swar(a: &[WideF32Block8], b: &[WideF32Block8], out: &mut [WideF32Block8]) {
-    for i in 0..a.len() {
-        out[i] = WideF32Block8 {
-            blades: VrcLine64::blade_mul_euclid_swar(a[i].blades, b[i].blades),
-            vals: a[i].vals * b[i].vals,
-        };
+fn kernel_wide_f32x8_swar(
+    a_b: &[[u8; 8]],
+    b_b: &[[u8; 8]],
+    a_v: &[f32x8],
+    b_v: &[f32x8],
+    out_b: &mut [[u8; 8]],
+    out_v: &mut [f32x8],
+) {
+    for i in 0..a_b.len() {
+        out_b[i] = VrcLine64::blade_mul_euclid_swar(a_b[i], b_b[i]);
+        out_v[i] = a_v[i] * b_v[i];
     }
 }
 
 #[inline(never)]
-fn kernel_wide_f64x4x2_swar(a: &[WideF64Block8], b: &[WideF64Block8], out: &mut [WideF64Block8]) {
-    for i in 0..a.len() {
-        out[i] = WideF64Block8 {
-            blades: VrcLine64::blade_mul_euclid_swar(a[i].blades, b[i].blades),
-            lo: a[i].lo * b[i].lo,
-            hi: a[i].hi * b[i].hi,
-        };
+#[allow(clippy::too_many_arguments)]
+fn kernel_wide_f64x4x2_swar(
+    a_b: &[[u8; 8]],
+    b_b: &[[u8; 8]],
+    a_lo: &[f64x4],
+    a_hi: &[f64x4],
+    b_lo: &[f64x4],
+    b_hi: &[f64x4],
+    out_b: &mut [[u8; 8]],
+    out_lo: &mut [f64x4],
+    out_hi: &mut [f64x4],
+) {
+    for i in 0..a_b.len() {
+        out_b[i] = VrcLine64::blade_mul_euclid_swar(a_b[i], b_b[i]);
+        out_lo[i] = a_lo[i] * b_lo[i];
+        out_hi[i] = a_hi[i] * b_hi[i];
     }
 }
 
@@ -133,61 +137,40 @@ fn main() {
         black_box(&mut out_vrc),
     );
 
-    let a_f32 = vec![
-        WideF32Block8 {
-            blades: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0F],
-            vals: f32x8::splat(1.0),
-        };
-        N_BLOCKS
-    ];
-    let b_f32 = vec![
-        WideF32Block8 {
-            blades: [0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01, 0x83],
-            vals: f32x8::splat(1.0),
-        };
-        N_BLOCKS
-    ];
-    let mut out_f32 = vec![
-        WideF32Block8 {
-            blades: [0; 8],
-            vals: f32x8::splat(0.0),
-        };
-        N_BLOCKS
-    ];
+    let a_b32 = vec![[0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0F]; N_BLOCKS];
+    let b_b32 = vec![[0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01, 0x83]; N_BLOCKS];
+    let a_v32 = vec![f32x8::splat(1.0); N_BLOCKS];
+    let b_v32 = vec![f32x8::splat(1.0); N_BLOCKS];
+    let mut out_b32 = vec![[0u8; 8]; N_BLOCKS];
+    let mut out_v32 = vec![f32x8::splat(0.0); N_BLOCKS];
     kernel_wide_f32x8_swar(
-        black_box(&a_f32),
-        black_box(&b_f32),
-        black_box(&mut out_f32),
+        black_box(&a_b32),
+        black_box(&b_b32),
+        black_box(&a_v32),
+        black_box(&b_v32),
+        black_box(&mut out_b32),
+        black_box(&mut out_v32),
     );
 
-    let a_f64 = vec![
-        WideF64Block8 {
-            blades: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0F],
-            lo: f64x4::splat(1.0),
-            hi: f64x4::splat(1.0),
-        };
-        N_BLOCKS
-    ];
-    let b_f64 = vec![
-        WideF64Block8 {
-            blades: [0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01, 0x83],
-            lo: f64x4::splat(1.0),
-            hi: f64x4::splat(1.0),
-        };
-        N_BLOCKS
-    ];
-    let mut out_f64 = vec![
-        WideF64Block8 {
-            blades: [0; 8],
-            lo: f64x4::splat(0.0),
-            hi: f64x4::splat(0.0),
-        };
-        N_BLOCKS
-    ];
+    let a_b64 = vec![[0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0F]; N_BLOCKS];
+    let b_b64 = vec![[0x02u8, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01, 0x83]; N_BLOCKS];
+    let a_lo64 = vec![f64x4::splat(1.0); N_BLOCKS];
+    let a_hi64 = vec![f64x4::splat(1.0); N_BLOCKS];
+    let b_lo64 = vec![f64x4::splat(1.0); N_BLOCKS];
+    let b_hi64 = vec![f64x4::splat(1.0); N_BLOCKS];
+    let mut out_b64 = vec![[0u8; 8]; N_BLOCKS];
+    let mut out_lo64 = vec![f64x4::splat(0.0); N_BLOCKS];
+    let mut out_hi64 = vec![f64x4::splat(0.0); N_BLOCKS];
     kernel_wide_f64x4x2_swar(
-        black_box(&a_f64),
-        black_box(&b_f64),
-        black_box(&mut out_f64),
+        black_box(&a_b64),
+        black_box(&b_b64),
+        black_box(&a_lo64),
+        black_box(&a_hi64),
+        black_box(&b_lo64),
+        black_box(&b_hi64),
+        black_box(&mut out_b64),
+        black_box(&mut out_lo64),
+        black_box(&mut out_hi64),
     );
 
     // 2. 3D rotor streaming kernels (1024 blocks = 8,192 3D rotations each)

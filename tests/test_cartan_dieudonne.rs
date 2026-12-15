@@ -10,7 +10,7 @@ fn test_cartan_dieudonne_orthogonal_decomposition_parity() {
 
     let q_matrix = initial_chain.to_dense_matrix();
 
-    // Now decompose Q back into 1-versores using Cartan-Dieudonne
+    // Now decompose Q back into 1-versors using Cartan-Dieudonne
     let decomposed_chain = CartanDieudonneDecomposer::decompose_orthogonal(&q_matrix, dim);
     assert!(
         decomposed_chain.len() <= dim,

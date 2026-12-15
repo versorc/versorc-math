@@ -153,3 +153,14 @@ Empirical release-mode measurements across an MoE expert layer ($1408 \times 204
 | **MatVec Latency** | 1,934.0 µs (1.93 ms) | 10,829.0 µs (10.8 ms) | **510.0 µs (0.51 ms)** |
 | **Throughput / Bandwidth** | 0.84 GB/s | 0.13 GB/s | **2.82 GB/s (3.79× faster)** |
 | **Cosine vs FP32** | 0.99929 | 0.99620 | 0.99620 |
+
+---
+
+## 7. Production Codec Family Extensions (v0.2+)
+
+Building on the Clifford Dual Isometry foundation above, `versorc_math::quantization` now also provides zero-padding hardware-oriented block codecs:
+- **`Clifford3G64Pair128`** (`src/quantization/clifford_3bit_g64.rs`, `52 B / 128w = 3.25 bpw`): Group-64 bit-planar 3-bit Lloyd-Max with 2-step ALS scale refinement.
+- **`Clifford4Dp4aPair128`** (`src/quantization/clifford_4bit_dp4a.rs`, `68 B / 128w = 4.25 bpw`): Group-64 symmetric INT4 paired with `PreparedClifford4Input` Q8_0 activations for AVX2 `vpmaddubsw` / Vulkan `dotPacked4x8EXT`.
+- **`E8Dp4aPair128`** (`src/quantization/e8_dp4a.rs`, `36 B / 128w = 2.25 bpw`): Shifted Gosset $E_8$ lattice (`{-3, -1, +1, +3}`) with zero-LUT SWAR unpack sharing `PreparedClifford4Input` (`-47.1%` vs Clifford4).
+- **`TurboQuantBlock64`** (`src/quantization/turboquant.rs`, `36 B / 64e = 4.50 bpw`): Zero-padding bit-planar 3-bit Lloyd-Max + 1-bit QJL KV-cache block (`-71.9%` vs FP16, eliminating the 24-byte padding in `TurboQuantCacheLine64`).
+- **`KvQ8Block64`** (`src/quantization/turboquant.rs`, `68 B / 64e = 8.50 bpw`): Symmetric `Q8_0` KV-cache block (`i8x4` DP4A words, `cos > 0.9999`, `-46.9%` vs FP16).

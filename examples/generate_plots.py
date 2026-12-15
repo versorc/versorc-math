@@ -160,7 +160,7 @@ def render_all_pngs() -> None:
         color="#aa44ff",
         lw=2.6,
         linestyle=":",
-        label=f"Chasles Screw Axis L (p₀=[{screw_pt[0]:.1f}, {screw_pt[1]:.1f}, 0], pitch={screw_pitch:.2f})",
+        label=f"Chasles Screw Axis L (p₀=[{screw_pt[0]:.1f}, {screw_pt[1]:.1f}, {screw_pt[2]:.1f}], pitch={screw_pitch:.2f})",
     )
 
     ax.set_xlim(-0.5, 2.8)

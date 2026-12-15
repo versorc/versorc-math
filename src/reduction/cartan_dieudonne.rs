@@ -3,13 +3,13 @@
 // License: Apache-2.0
 //
 // By the Cartan-Dieudonne theorem, every orthogonal transformation in O(n)
-// can be decomposed into the product of at most n reflections (1-versores):
+// can be decomposed into the product of at most n reflections (1-versors):
 // Q = H_1 * H_2 * ... * H_k   (where k <= n)
 // ============================================================================
 
 use crate::versor::{HouseholderChain, HouseholderVersor};
 
-/// Factorizes an orthogonal or near-orthogonal n x n matrix into a cascade of 1-versores.
+/// Factorizes an orthogonal or near-orthogonal n x n matrix into a cascade of 1-versors.
 pub struct CartanDieudonneDecomposer;
 
 impl CartanDieudonneDecomposer {

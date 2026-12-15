@@ -69,16 +69,18 @@ Empirical release-mode benchmark across a **$1408 \times 2048$ (2,883,584 weight
 
 ## 4. Kernel Usage in High-Performance Runtimes
 
+All SIMD kernels expose safe runtime-dispatched `*_auto` entrypoints (backed by `cpu_supports_avx2()` / `cpu_supports_avx2_fma()`) that automatically use AVX2 + FMA when present and fall back cleanly to scalar arithmetic on non-AVX2 x86_64, ARM, or WASM hosts:
+
 ```rust
-use versorc_math::kernels::matvec_clifford_3bit_avx2;
+use versorc_math::kernels::matvec_clifford_3bit_auto;
 use versorc_math::versor::DyadicWalshVersor;
 
 // During runtime expert layer evaluation:
 let versor = DyadicWalshVersor::new(cols, 42);
 
 // Evaluates y = W * x directly over 64-byte L1 cache lines
-// Performs single activation rotation and AVX2 streaming kernel
-matvec_clifford_3bit_avx2(
+// Performs single activation rotation and runtime-dispatched AVX2/scalar kernel
+matvec_clifford_3bit_auto(
     &expert_cache_lines, // &[Clifford3BitCacheLine64]
     1408,                // rows
     2048,                // cols

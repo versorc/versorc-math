@@ -119,16 +119,18 @@ fn pack_group64_refined(w: &[f32; 64]) -> (u16, [u32; 4], [u32; 2]) {
         a1
     };
     let bf2 = f32_to_bf16(a2);
-    let a2_snapped = bf16_to_f32(bf2).max(1e-8);
+    let a2_snapped = bf16_to_f32(bf2);
     let sse2 = group64_sse(w, &m2, &s2, a2_snapped);
 
     // Step 3: re-assign against BF16-snapped scale
-    let (m3, s3, _, _) = encode_group64(w, 1.0 / a2_snapped);
-    let sse3 = group64_sse(w, &m3, &s3, a2_snapped);
-
-    if sse3 <= sse2 && sse3 <= sse1 {
-        (bf2, m3, s3)
-    } else if sse2 <= sse1 {
+    if a2_snapped > 0.0 {
+        let (m3, s3, _, _) = encode_group64(w, 1.0 / a2_snapped);
+        let sse3 = group64_sse(w, &m3, &s3, a2_snapped);
+        if sse3 <= sse2 && sse3 <= sse1 {
+            return (bf2, m3, s3);
+        }
+    }
+    if sse2 <= sse1 {
         (bf2, m2, s2)
     } else {
         (bf1, m1, s1)

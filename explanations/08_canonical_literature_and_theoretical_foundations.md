@@ -171,3 +171,18 @@ In `versorc-math` ([src/poincare/mod.rs](src/poincare/mod.rs)):
   The weighted center of mass in Klein coordinates is linear:
   $$\mathbf{m}_K = \frac{\sum_{i=1}^K w_i \gamma_i \mathbf{x}_{K, i}}{\sum_{i=1}^K w_i \gamma_i}$$
   with Lorentz factors $\gamma_i = \frac{1}{\sqrt{1 - \|\mathbf{x}_{K, i}\|^2}}$, mapped back to $\mathbb{B}^d$ in $O(K d)$ operations.
+
+---
+
+## 8. Linear-Scaling SP2 Purification, Context Extension & Compressed KV-Cache
+
+### 8.1 Academic References
+* **Niklasson, A.M.N.** (2002). *Expansion algorithm for the density matrix*. Physical Review B, 66(15):155115.
+* **Gustavson, F.G.** (1978). *Two Fast Algorithms for Sparse Matrices: Multiplication and Permuted Transposition*. ACM Transactions on Mathematical Software, 4(3):250–269.
+* **Peng, B., Quesnelle, J., Fan, H., Shippole, E.** (2023). *YaRN: Efficient Context Window Extension of Large Language Models*. arXiv:2309.00071.
+* **Zandieh, A., Daliri, M., Hadian, M., Mirrokni, V.** (2025). *TurboQuant: Online Vector Quantization with Near-optimal Distortion Rate* / *QJL: 1-Bit Quantized JL Transform for KV Cache Quantization*. Google Research.
+
+### 8.2 Implementations
+* **`versorc_math::sp2`** ([src/sp2/bcsr.rs](../src/sp2/bcsr.rs), [src/sp2/sp2.rs](../src/sp2/sp2.rs)): Gershgorin spectral rescaling followed by second-order trace-correcting purification ($X_{n+1} = X_n^2$ vs. $2X_n - X_n^2$) over 64-byte aligned atomic BCSR blocks using Gustavson row-wise SpGEMM.
+* **`PlanarSpinorBank::from_rope_yarn`** ([src/versor/planar_bank.rs](../src/versor/planar_bank.rs)): NTK-by-parts frequency ramp blending high-frequency rotary planes with linearly interpolated low-frequency planes, paired with `apply_in_place_partial_neox` for partial/half-RoPE architectures.
+* **`E8Dp4aPair128`, `TurboQuantBlock64`, `KvQ8Block64`** ([src/quantization/e8_dp4a.rs](../src/quantization/e8_dp4a.rs), [src/quantization/turboquant.rs](../src/quantization/turboquant.rs)): Zero-padding 2.25 bpw shifted-$E_8$ DP4A, 4.50 bpw bit-planar 3-bit Lloyd-Max + 1-bit QJL, and 8.50 bpw Q8_0 KV-cache codecs.

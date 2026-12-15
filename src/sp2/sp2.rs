@@ -61,6 +61,7 @@ pub fn gershgorin_bounds(fock: &[f64], n_orbs: usize) -> (f64, f64) {
 
 /// Parallelized Gershgorin spectral bounds `[eps_min, eps_max]`.
 pub fn gershgorin_bounds_par(fock: &[f64], n_orbs: usize, parallel: bool) -> (f64, f64) {
+    assert!(n_orbs > 0, "gershgorin_bounds_par requires n_orbs > 0");
     assert_eq!(fock.len(), n_orbs * n_orbs);
     let n_workers = if parallel && n_orbs >= 256 {
         std::thread::available_parallelism()
@@ -134,6 +135,10 @@ pub fn sp2_purify_bcsr(
     config: &Sp2Config,
     workspace: &mut BcsrSp2Workspace,
 ) -> Sp2Result {
+    assert!(
+        atom_orb_offsets.len() >= 2,
+        "atom_orb_offsets must contain at least 2 entries (1 atom)"
+    );
     let n_atoms = atom_orb_offsets.len() - 1;
     let (eps_min, eps_max) = gershgorin_bounds_par(fock, n_orbs, config.parallel);
 
@@ -216,6 +221,10 @@ pub fn solve_sp2_bcsr(
     n_occ: usize,
     config: &Sp2Config,
 ) -> Sp2Result {
+    assert!(
+        atom_orb_offsets.len() >= 2,
+        "atom_orb_offsets must contain at least 2 entries (1 atom)"
+    );
     let n_atoms = atom_orb_offsets.len() - 1;
     let max_dim = (0..n_atoms)
         .map(|i| (atom_orb_offsets[i + 1] - atom_orb_offsets[i]) as usize)

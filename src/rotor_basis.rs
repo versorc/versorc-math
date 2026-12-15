@@ -70,7 +70,7 @@ impl Cl3Rotor {
     /// Constructs the minimal $\mathrm{Cl}(3,0)$ rotor aligning $\mathbf{e}_3 = (0, 0, 1)$
     /// with an already normalized unit vector `(ux, uy, uz)`.
     ///
-    /// Uses a branchless antiparallel fallback to $R = \mathbf{e}_{31}$ when $1 + u_z < 10^{-14}$.
+    /// Uses a branchless antiparallel fallback to $R = \mathbf{e}_{31}$ when $1 + u_z < 10^{-28}$.
     #[inline]
     pub fn align_z_to_unit_vec(ux: f64, uy: f64, uz: f64) -> Self {
         // Avoid catastrophic cancellation in (1 + uz) near the antiparallel pole uz -> -1
@@ -124,6 +124,10 @@ impl Cl3Rotor {
     #[inline]
     pub fn renormalize(&mut self) {
         let n2 = self.s * self.s + self.b23 * self.b23 + self.b31 * self.b31 + self.b12 * self.b12;
+        if n2 <= 1e-30 {
+            *self = Self::IDENTITY;
+            return;
+        }
         let inv = if (n2 - 1.0).abs() < 1e-4 {
             0.5 * (3.0 - n2)
         } else {
@@ -215,6 +219,11 @@ impl Cl3Rotor {
     /// Algebraic zero-`sqrt` fast path derived directly from the $\mathrm{Cl}(3,0)$ rotor
     /// $R = (1 + \hat{\mathbf{u}}\mathbf{e}_3)/\sqrt{2(1+u_z)}$, canceling the square root
     /// analytically in the $L=1$ sandwich product.
+    ///
+    /// For strictly planar vectors (`|dz| <= 1e-14 * r`), uses an exact `z`-decoupled planar gauge
+    /// to avoid `~1e-16` out-of-plane noise in periodic planar $\pi$-systems. When pairing $L=1$ and
+    /// $L=2$ matrices on the same diatomic bond, prefer [`Self::mopac_pd_from_vec_with_r`] to
+    /// guarantee identical $SO(2)$ azimuthal gauge across both shells.
     #[inline]
     pub fn mopac_p_from_vec_with_r(dx: f64, dy: f64, dz: f64, r: f64) -> [[f64; 3]; 3] {
         if r < 1e-12 {
@@ -301,10 +310,10 @@ impl Cl3Rotor {
     /// directly from the rotated basis vectors `[e1', e2', e3']` using quadratic forms
     /// and FMA-friendly expressions, without trigonometric Wigner matrices.
     ///
-    /// Row/column orbital order matches OpenMOPAC:
-    /// `0: dx2-y2, 1: dxz, 2: dz2, 3: dyz, 4: dxy`,
-    /// where `d[local_idx][mol_idx]` maps local d-orbital `local_idx` onto molecular
-    /// d-orbital `mol_idx`.
+    /// - **Rows (`local_idx`)** follow diatomic local symmetry order:
+    ///   `0: dz2 (sigma), 1: dxz (pi1), 2: dyz (pi2), 3: dx2-y2 (delta1), 4: dxy (delta2)`.
+    /// - **Columns (`mol_idx`)** match OpenMOPAC molecular d-orbital order:
+    ///   `0: dx2-y2, 1: dxz, 2: dz2, 3: dyz, 4: dxy`.
     #[inline]
     pub fn to_d_orbital_matrix(&self) -> [[f64; 5]; 5] {
         let p = self.to_mopac_p_matrix();

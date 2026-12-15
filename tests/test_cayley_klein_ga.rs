@@ -226,3 +226,46 @@ fn test_ck_multivector_product_and_composite_motor_isometries() {
         assert!((check.to_multivector() - CkMultivector3D::scalar(1.0)).euclidean_norm() < 1e-4);
     }
 }
+
+#[test]
+fn test_ck_plane_off_origin_trivector_reflection_all_curvatures() {
+    // Plane x = 0.5 (H = e1 - 0.5 * e0)
+    let plane = CkPlane3D::new(1.0, 0.0, 0.0, 0.5);
+    let h_mv = CkMultivector3D::e1() - CkMultivector3D::e0() * 0.5;
+    let origin = CkPoint3D::origin();
+
+    // 1. Euclidean (tau = 0): reflecting (0, 0, 0, 1) across x = 0.5 gives (1.0, 0, 0, 1)
+    let r_euc = plane.reflect_point(&origin, 0.0);
+    assert!((r_euc.x / r_euc.w - 1.0).abs() < 1e-6);
+    assert!((r_euc.y / r_euc.w).abs() < 1e-6);
+
+    // 2. Across tau in {-1.0, 0.0, +1.0}, reflect_point must match full trivector sandwich H P_tri H^-1
+    //    and be an exact involution preserving Cayley-Klein geodesic distances.
+    let p_other = CkPoint3D::new(0.2, -0.15, 0.1);
+    for tau in [-1.0f32, 0.0f32, 1.0f32] {
+        let inv_h2 = 1.0 / plane.norm_sq(tau);
+        let p_ref = plane.reflect_point(&p_other, tau);
+        let mv_ref = CkPoint3D::from_trivector(
+            &(h_mv
+                .geometric_product(&p_other.to_trivector(), tau)
+                .geometric_product(&h_mv, tau)
+                * inv_h2),
+        );
+        assert!((p_ref.x - mv_ref.x).abs() < 1e-5);
+        assert!((p_ref.y - mv_ref.y).abs() < 1e-5);
+        assert!((p_ref.z - mv_ref.z).abs() < 1e-5);
+        assert!((p_ref.w - mv_ref.w).abs() < 1e-5);
+
+        // Involutory: H(H(P)) == P
+        let p_back = plane.reflect_point(&p_ref, tau);
+        assert!((p_back.x / p_back.w - p_other.x / p_other.w).abs() < 1e-5);
+        assert!((p_back.y / p_back.w - p_other.y / p_other.w).abs() < 1e-5);
+        assert!((p_back.z / p_back.w - p_other.z / p_other.w).abs() < 1e-5);
+
+        // Isometry: d(O, P) == d(H(O), H(P))
+        let o_ref = plane.reflect_point(&origin, tau);
+        let d_before = origin.geodesic_distance(&p_other, tau);
+        let d_after = o_ref.geodesic_distance(&p_ref, tau);
+        assert!((d_before - d_after).abs() < 1e-4);
+    }
+}

@@ -83,8 +83,16 @@ impl VrcLine64 {
         let sign_bit = if value.is_sign_negative() { 0x80 } else { 0x00 };
         let abs_v = value.abs();
         let bits = abs_v.to_bits();
-        let exp_unbiased = ((bits >> 52) & 0x7FF) as i32 - 1023;
-        let mantissa_bits = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+        let biased_exp = ((bits >> 52) & 0x7FF) as i32;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (exp_unbiased, mantissa_bits) = if biased_exp == 0 {
+            // IEEE-754 subnormal f64: normalize without injecting an implicit leading 1 bit.
+            let lz = frac.leading_zeros() as i32; // >= 12 since frac < 2^52
+            let shift = lz - 11; // brings MSB to bit 52
+            (-1022 - shift, frac << shift)
+        } else {
+            (biased_exp - 1023, frac | (1u64 << 52))
+        };
         // mantissa_bits represents m in [1.0, 2.0) scaled by 2^52.
         // Convert to Q2.30 (scaled by 2^30) with round-to-nearest.
         let q30 = ((mantissa_bits + (1u64 << 21)) >> 22) as u32;
@@ -462,12 +470,19 @@ impl VrcLine64 {
         let mut meta = [0u8; 8];
 
         for i in 0..8 {
+            let sticky = (self.meta[i] | rhs.meta[i]) & VRC_META_ANOMALY_MASK;
             let z = ((self.meta[i] | rhs.meta[i]) & VRC_META_ZERO) | z_metric[i];
-            scales[i] = self.scales[i].saturating_add(rhs.scales[i]);
+            let sum_scale = (self.scales[i] as i32) + (rhs.scales[i] as i32);
+            let sat = if z == 0 && !(i16::MIN as i32..=i16::MAX as i32).contains(&sum_scale) {
+                VRC_META_SATURATED
+            } else {
+                0
+            };
+            scales[i] = sum_scale.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
             let prod = (self.payload[i] as u64) * (rhs.payload[i] as u64);
             let mask_nonzero = if z == 0 { u32::MAX } else { 0 };
             payload[i] = (((prod + Q2_30_HALF) >> 30) as u32) & mask_nonzero;
-            meta[i] = z;
+            meta[i] = z | sticky | sat;
         }
 
         Self {
@@ -630,8 +645,9 @@ impl VrcLine64 {
         let mut out = self.geo_mul_fast(rhs);
         out.blades = blades;
         for i in 0..8 {
+            let sticky = out.meta[i] & VRC_META_ANOMALY_MASK;
             let z = (out.meta[i] | z_wedge[i]) & VRC_META_ZERO;
-            out.meta[i] = z;
+            out.meta[i] = z | sticky;
             if z != 0 {
                 out.payload[i] = 0;
             }
@@ -646,8 +662,9 @@ impl VrcLine64 {
         let mut out = self.geo_mul_fast(rhs);
         out.blades = blades;
         for i in 0..8 {
+            let sticky = out.meta[i] & VRC_META_ANOMALY_MASK;
             let z = (out.meta[i] | z_lc[i]) & VRC_META_ZERO;
-            out.meta[i] = z;
+            out.meta[i] = z | sticky;
             if z != 0 {
                 out.payload[i] = 0;
             }
@@ -655,22 +672,30 @@ impl VrcLine64 {
         out
     }
 
-    /// Direct 8-lane unit-versor blade sandwich `V x V~` in pure SWAR + Q2.30.
+    /// Direct 8-lane unit-versor blade sandwich `V x V~` in pure SWAR.
     ///
-    /// For unit blades (`||V|| = 1`, `V^-1 = V~`), computes `(V * x) * V~` in 2 SWAR blade ops
-    /// without touching the payload when `V` is unit-marked, or scaling by `||V||^2` otherwise.
+    /// Assumes `self` holds unit-magnitude Euclidean basis blades (`||V|| == 1`, `V^-1 = V~`),
+    /// evaluating the blade/sign outermorphism `(V * x) * V~` in 2 SWAR ops while preserving
+    /// `x`'s scales, payloads, and sticky anomaly flags (zeroing payload on zero-flagged lanes).
     #[inline(always)]
     pub fn versor_sandwich_unit(&self, x: &Self) -> Self {
         let v_rev = Self::blade_reverse_swar(self.blades);
         let vx = Self::blade_mul_euclid_swar(self.blades, x.blades);
         let blades = Self::blade_mul_euclid_swar(vx, v_rev);
-        let meta_u64 =
-            (u64::from_ne_bytes(self.meta) | u64::from_ne_bytes(x.meta)) & 0x0101_0101_0101_0101;
+        let mask_keep = u64::from_ne_bytes([VRC_META_ZERO | VRC_META_ANOMALY_MASK; 8]);
+        let meta = ((u64::from_ne_bytes(self.meta) | u64::from_ne_bytes(x.meta)) & mask_keep)
+            .to_ne_bytes();
+        let mut payload = x.payload;
+        for i in 0..8 {
+            if (meta[i] & VRC_META_ZERO) != 0 {
+                payload[i] = 0;
+            }
+        }
         Self {
             scales: x.scales,
             blades,
-            payload: x.payload,
-            meta: meta_u64.to_ne_bytes(),
+            payload,
+            meta,
         }
     }
 

@@ -388,7 +388,8 @@ fn main() {
         let instance = entry.create_instance(&inst_info, None).expect("vkInstance");
 
         let pdevs = instance.enumerate_physical_devices().unwrap();
-        // Prefer discrete GPU (e.g. NVIDIA RTX 4050)
+        assert!(!pdevs.is_empty(), "No Vulkan physical devices found");
+        // Prefer discrete GPU when available
         let pdev = pdevs
             .iter()
             .copied()
@@ -804,7 +805,7 @@ fn main() {
         let mut rf64_bw_ms = f64::NAN;
         let mut rf64_cmp64_ms = f64::NAN;
         let mut rf64_cmp512_ms = f64::NAN;
-        let mut vf64_out = [0.0_f64; 3];
+        let mut vf64_out = [f64::NAN; 3];
         if has_fp64 {
             let sz_d4 = (nr * 32) as vk::DeviceSize;
             let ra_f64 = create_buffer(&device, &mem_props, sz_d4, usage, dev_local);

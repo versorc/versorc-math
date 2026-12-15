@@ -76,13 +76,17 @@ impl PgaMotor {
     }
 
     /// Pure rotation rotor around origin: R = cos(theta/2) - sin(theta/2) * (ux*e23 + uy*e31 + uz*e12).
+    /// Returns `PgaMotor::identity()` if `axis` has near-zero norm.
     #[inline]
     pub fn from_rotation(axis: &[f32; 3], angle_rad: f32) -> Self {
+        let norm = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if norm <= 1e-12 {
+            return Self::identity();
+        }
         let half = angle_rad * 0.5;
         let sin_half = half.sin();
         let cos_half = half.cos();
-        let norm = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-        let scale = if norm > 1e-12 { sin_half / norm } else { 0.0 };
+        let scale = sin_half / norm;
 
         Self {
             s: cos_half,

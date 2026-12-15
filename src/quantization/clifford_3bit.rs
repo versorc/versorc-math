@@ -366,7 +366,7 @@ impl Clifford3BitCacheLine64 {
     pub const CAPACITY: usize = 128;
 
     /// Packs 128 float weights into a single 64-byte cache line block.
-    /// Automatically computes optimal per-16 sub-block standard deviation scales.
+    /// Automatically computes optimal per-16 sub-block least-squares BF16 scales.
     pub fn pack_128(weights: &[f32; 128]) -> Self {
         let mut words = [Clifford3BitWord64(0); 8];
         for b in 0..8 {
@@ -604,10 +604,14 @@ impl Clifford3BitTensor {
     }
 }
 
-/// Converts an IEEE 754 f32 float to BF16 (Brain Floating Point 16-bit).
+/// Converts an IEEE 754 f32 float to BF16 (Brain Floating Point 16-bit), preserving NaNs.
 #[inline(always)]
 pub fn f32_to_bf16(val: f32) -> u16 {
     let bits = val.to_bits();
+    if (bits & 0x7FFF_FFFF) > 0x7F80_0000 {
+        // Preserve quiet NaN (never wrap payload NaNs into ±Inf or ±0.0).
+        return ((bits >> 16) | 0x0040) as u16;
+    }
     // Round to nearest even
     let rounding_bias = 0x7FFF + ((bits >> 16) & 1);
     ((bits.wrapping_add(rounding_bias)) >> 16) as u16

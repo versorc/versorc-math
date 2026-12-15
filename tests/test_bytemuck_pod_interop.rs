@@ -3,12 +3,13 @@
 use bytemuck::{bytes_of, from_bytes};
 use versorc_math::{
     CgaTransformPushConstants, CgaVector5D, CkMultivector3D, Cl2, Cl3, Clifford3BitCacheLine64,
-    Clifford3BitWord64, DualQuaternion, DyadicWalshVersor, E8LatticeCodebook,
-    GaCl3BatchPushConstants, PgaLine, PgaMotor, PgaPlane, PgaPoint, PgaTransformPushConstants,
-    PlanarRotor, PoincareBatchPushConstants, Quaternion, RmsNormPushConstants, RopePushConstants,
+    Clifford3BitWord64, Clifford3G64Pair128, Clifford4Dp4aPair128, DualQuaternion,
+    DyadicWalshVersor, E8Dp4aPair128, E8LatticeCodebook, GaCl3BatchPushConstants, KvQ8Block64,
+    PgaLine, PgaMotor, PgaPlane, PgaPoint, PgaTransformPushConstants, PlanarRotor,
+    PoincareBatchPushConstants, Quaternion, RmsNormPushConstants, RopePushConstants,
     SiluMulPushConstants, SoABatch16, SoAPgaMotorBatch16, StaBivector, StaLorentzBoost, StaSpinor,
-    StaVector, TurboQuantBlock32, TurboQuantCacheLine64, Universal64Accumulator, Universal64Chunk,
-    VecAddPushConstants,
+    StaVector, TurboQuantBlock32, TurboQuantBlock64, TurboQuantCacheLine64, Universal64Accumulator,
+    Universal64Chunk, VecAddPushConstants,
 };
 
 fn roundtrip_pod<T: bytemuck::Pod + PartialEq + std::fmt::Debug>(val: &T) {
@@ -40,9 +41,14 @@ fn test_all_core_types_are_pod_and_roundtrip_without_vulkan() {
     roundtrip_pod(&CkMultivector3D::e1());
     roundtrip_pod(&E8LatticeCodebook::new());
     roundtrip_pod(&Clifford3BitWord64(0x1234_5678_9ABC_DEF0));
-    roundtrip_pod(&Clifford3BitCacheLine64::default());
-    roundtrip_pod(&TurboQuantBlock32::default());
-    roundtrip_pod(&TurboQuantCacheLine64::default());
+    roundtrip_pod(&Clifford3BitCacheLine64::pack_128(&[0.25; 128]));
+    roundtrip_pod(&Clifford3G64Pair128::pack_128_refined(&[0.25; 128]));
+    roundtrip_pod(&Clifford4Dp4aPair128::pack_128_refined(&[0.25; 128]));
+    roundtrip_pod(&E8Dp4aPair128::pack_128_refined(&[0.25; 128]));
+    roundtrip_pod(&TurboQuantBlock32::pack(&[0.25; 32]));
+    roundtrip_pod(&TurboQuantBlock64::pack_64(&[0.25; 64]));
+    roundtrip_pod(&TurboQuantCacheLine64::pack_64(&[0.25; 64]));
+    roundtrip_pod(&KvQ8Block64::pack_64(&[0.25; 64]));
 
     roundtrip_pod(&RopePushConstants::new(1, 4, 64, 10000.0, true));
     roundtrip_pod(&SiluMulPushConstants::new(128));

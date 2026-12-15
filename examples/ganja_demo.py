@@ -4,6 +4,7 @@
 # License: Apache-2.0
 # ============================================================================
 
+import math
 import os
 import sys
 
@@ -14,7 +15,7 @@ import versorc_math as vm
 
 def main() -> None:
     pga_scene = vm.ganja.GanjaScene(p=3, q=0, r=1, title="3D PGA Motor & Point Schema")
-    motor = vm.PgaMotor(translation=[2.0, 1.2, 1.5], rotation_axis=[0.0, 0.0, 1.0], angle_rad=3.14159)
+    motor = vm.PgaMotor(translation=[2.0, 1.2, 1.5], rotation_axis=[0.0, 0.0, 1.0], angle_rad=math.pi)
     origin = vm.PgaPoint.origin()
     moved = vm.PgaPoint(*motor.transform_point([0.0, 0.0, 0.0]))
 

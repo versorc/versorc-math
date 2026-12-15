@@ -20,6 +20,7 @@ impl Blade {
 
     #[inline(always)]
     pub const fn generator(i: usize) -> Self {
+        assert!(i < 32, "Blade generator index must be < 32");
         Self(1 << i)
     }
 
@@ -77,7 +78,7 @@ impl Blade {
         while temp_b != 0 {
             let j = temp_b.trailing_zeros();
             // Count generators in A that are strictly greater than generator j
-            swaps += (mask_a >> (j + 1)).count_ones();
+            swaps += mask_a.checked_shr(j + 1).unwrap_or(0).count_ones();
             temp_b &= temp_b - 1; // Clear lowest set bit
         }
 
@@ -115,7 +116,7 @@ impl Blade {
         let mut temp_b = rhs.0;
         while temp_b != 0 {
             let j = temp_b.trailing_zeros();
-            swaps += (self.0 >> (j + 1)).count_ones();
+            swaps += self.0.checked_shr(j + 1).unwrap_or(0).count_ones();
             temp_b &= temp_b - 1;
         }
 

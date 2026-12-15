@@ -588,22 +588,35 @@ pub mod vulkan {
                 return Err("No Vulkan physical devices found".into());
             }
 
-            let selected_pdev = pdevices
+            let find_compute_queue = |pdev: vk::PhysicalDevice| -> Option<u32> {
+                let qprops = unsafe { instance.get_physical_device_queue_family_properties(pdev) };
+                qprops
+                    .iter()
+                    .position(|p| p.queue_flags.contains(vk::QueueFlags::COMPUTE))
+                    .map(|idx| idx as u32)
+            };
+
+            let (selected_pdev, queue_family_index) = pdevices
                 .iter()
                 .copied()
-                .find(|&pdev| {
+                .filter_map(|pdev| {
                     let props = unsafe { instance.get_physical_device_properties(pdev) };
-                    props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
+                    if props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU {
+                        find_compute_queue(pdev).map(|q| (pdev, q))
+                    } else {
+                        None
+                    }
                 })
-                .unwrap_or(pdevices[0]);
-
-            let qprops =
-                unsafe { instance.get_physical_device_queue_family_properties(selected_pdev) };
-            let queue_family_index = qprops
-                .iter()
-                .position(|p| p.queue_flags.contains(vk::QueueFlags::COMPUTE))
-                .ok_or_else(|| "No compute queue family found".to_string())?
-                as u32;
+                .next()
+                .or_else(|| {
+                    pdevices
+                        .iter()
+                        .copied()
+                        .find_map(|pdev| find_compute_queue(pdev).map(|q| (pdev, q)))
+                })
+                .ok_or_else(|| {
+                    "No Vulkan physical device with a compute queue family found".to_string()
+                })?;
 
             let priorities = [1.0f32];
             let queue_create_info = vk::DeviceQueueCreateInfo::default()
@@ -1073,6 +1086,12 @@ pub mod vulkan {
             op_code: u32,
             results: &mut [[f32; 8]],
         ) -> Result<(), String> {
+            if op_code > 12 {
+                return Err(format!(
+                    "Invalid Cl(3, 0) batch op_code {} (expected 0..=12)",
+                    op_code
+                ));
+            }
             let n = a.len();
             if results.len() != n {
                 return Err(format!(
@@ -1148,6 +1167,12 @@ pub mod vulkan {
             sphere_radius: f32,
             results: &mut [[f32; 3]],
         ) -> Result<(), String> {
+            if op_code > 5 {
+                return Err(format!(
+                    "Invalid Poincare batch op_code {} (expected 0..=5)",
+                    op_code
+                ));
+            }
             let n = u.len();
             if results.len() != n {
                 return Err(format!(
@@ -1239,6 +1264,12 @@ pub mod vulkan {
             pc: &CgaTransformPushConstants,
             out_xyzw: &mut [[f32; 4]],
         ) -> Result<(), String> {
+            if pc.op_type > 2 {
+                return Err(format!(
+                    "Invalid CGA transform op_type {} (expected 0..=2)",
+                    pc.op_type
+                ));
+            }
             let n = points_xyzw.len();
             if out_xyzw.len() != n {
                 return Err(format!(

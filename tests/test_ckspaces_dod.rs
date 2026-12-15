@@ -53,6 +53,34 @@ fn test_eisenstein_a3_kissing_number_and_conversions() {
             "Nearest neighbor {:?} must have distance squared == 1",
             n
         );
+        let euc = EisensteinA3Lattice::to_euclidean(n[0], n[1], n[2]);
+        let euc_sq = euc[0] * euc[0] + euc[1] * euc[1] + euc[2] * euc[2];
+        assert!(
+            (euc_sq - 1.0).abs() < 1e-5,
+            "Nearest neighbor {:?} Euclidean norm^2 must equal 1.0, got {}",
+            n,
+            euc_sq
+        );
+    }
+
+    // Verify exact CVP optimality on non-lattice point where greedy Babai rounding fails
+    let query = [0.0f32, 0.5, 0.40];
+    let cvp = EisensteinA3Lattice::from_euclidean(query[0], query[1], query[2]);
+    assert_eq!(cvp, [1, 1, 1]);
+    let cvp_euc = EisensteinA3Lattice::to_euclidean(cvp[0], cvp[1], cvp[2]);
+    let best_d2 = (cvp_euc[0] - query[0]).powi(2)
+        + (cvp_euc[1] - query[1]).powi(2)
+        + (cvp_euc[2] - query[2]).powi(2);
+    for u in -2..=2 {
+        for v in -2..=2 {
+            for w in -2..=2 {
+                let p = EisensteinA3Lattice::to_euclidean(u, v, w);
+                let d2 = (p[0] - query[0]).powi(2)
+                    + (p[1] - query[1]).powi(2)
+                    + (p[2] - query[2]).powi(2);
+                assert!(best_d2 <= d2 + 1e-5);
+            }
+        }
     }
 
     // 2. Continuous <-> Discrete roundtrip
@@ -120,27 +148,33 @@ fn test_soa_batch_cache_line_operations() {
     let dist_accum = batch_a.batch_geodesic_distance(&batch_b, &space_hyp);
     assert_eq!(std::mem::size_of_val(&dist_accum), 64);
 
-    for (i, &val) in dist_accum.lanes.iter().enumerate().skip(1) {
-        assert!(val > 0.0, "Geodesic distance lane {} must be positive", i);
+    for i in 0..16 {
+        let expected = space_hyp.geodesic_distance(&pts_a[i], &pts_b[i]);
+        assert!(
+            (dist_accum.lanes[i] - expected).abs() < 1e-5,
+            "Geodesic distance lane {i} diverged from scalar: {} vs {expected}",
+            dist_accum.lanes[i]
+        );
     }
 
-    // 2. Batch Eisenstein A3 conversion
+    // 2. Batch Eisenstein A3 conversion must match scalar CVP on every lane
     let (u_arr, v_arr, w_arr) = batch_a.batch_to_eisenstein_a3();
-    assert_eq!(u_arr.len(), 16);
-    assert_eq!(v_arr.len(), 16);
-    assert_eq!(w_arr.len(), 16);
+    for i in 0..16 {
+        let expected = EisensteinA3Lattice::from_euclidean(pts_a[i][0], pts_a[i][1], pts_a[i][2]);
+        assert_eq!([u_arr[i], v_arr[i], w_arr[i]], expected);
+    }
 
-    // 3. Batch planar spinor rotation in cache
+    // 3. Batch planar spinor rotation in cache must match exact 2D rotation on every lane
     let mut batch_rot = batch_a;
     let cos_45 = std::f32::consts::FRAC_1_SQRT_2;
     let sin_45 = std::f32::consts::FRAC_1_SQRT_2;
     batch_rot.batch_planar_spinor_rotate(cos_45, sin_45);
 
-    // Check L2 norm preservation for lane 1
-    let norm_before = (batch_a.x[1].powi(2) + batch_a.y[1].powi(2)).sqrt();
-    let norm_after = (batch_rot.x[1].powi(2) + batch_rot.y[1].powi(2)).sqrt();
-    assert!(
-        (norm_after - norm_before).abs() < 1e-6,
-        "Planar spinor rotation in batch must preserve norm"
-    );
+    for i in 0..16 {
+        let ex = batch_a.x[i] * cos_45 - batch_a.y[i] * sin_45;
+        let ey = batch_a.x[i] * sin_45 + batch_a.y[i] * cos_45;
+        assert!((batch_rot.x[i] - ex).abs() < 1e-6);
+        assert!((batch_rot.y[i] - ey).abs() < 1e-6);
+        assert_eq!(batch_rot.z[i], batch_a.z[i]);
+    }
 }

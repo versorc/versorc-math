@@ -90,4 +90,4 @@ flowchart TD
 ### Algorithmic Contract:
 - **Complexity:** Exactly 16 roundings, 16 distance checks, and 2 argmax lookups. Zero iterative search.
 - **Optimality:** Mathematically proven to find the global nearest lattice point in $E_8$.
-- **Application:** Used in `versorc-math` for vector quantization (mapping continuous 8-dimensional weight vectors directly onto the Gosset lattice after versor rotation).
+- **Application:** Used in `versorc-math` for vector quantization (mapping continuous 8-dimensional weight vectors directly onto the Gosset lattice after versor rotation), including the zero-padding 2.25 bpw **`E8Dp4aPair128`** codec ([`src/quantization/e8_dp4a.rs`](../src/quantization/e8_dp4a.rs)) operating on the bounded shifted coset $D_8 + \frac{1}{2}\mathbf{1}$ (`{-3, -1, +1, +3}`) with zero-LUT SWAR DP4A unpacking (`swar_unpack_e8_i8x4`) and shared `PreparedClifford4Input` activations.

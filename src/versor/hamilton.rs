@@ -6,7 +6,7 @@
 use super::VersorAction;
 use std::ops::{Add, Mul, Neg, Sub};
 
-/// Classical Hamilton Quaternion q = w + x*i + y*j + z*k in H ~= Cl_0,2^+.
+/// Classical Hamilton Quaternion `q = w + x*i + y*j + z*k` in `H ~= Cl_{0,2} ~= Cl_{3,0}^+`.
 /// Represents an even 2-versor (rotor) on 3D Euclidean space.
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,12 +42,15 @@ impl Quaternion {
         Self { w, x, y, z }
     }
 
-    /// Creates a unit rotor versor from rotation angle (radians) and normalized 3D axis.
+    /// Creates a unit rotor versor from rotation angle (radians) and 3D axis.
+    /// Returns `Quaternion::identity()` if the axis has near-zero norm.
     pub fn from_axis_angle(axis: &[f32; 3], angle_rad: f32) -> Self {
-        let half = angle_rad * 0.5;
-        let s = half.sin();
         let norm = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-        let scale = if norm > 1e-12 { s / norm } else { 0.0 };
+        if norm <= 1e-12 {
+            return Self::identity();
+        }
+        let half = angle_rad * 0.5;
+        let scale = half.sin() / norm;
         Self {
             w: half.cos(),
             x: axis[0] * scale,

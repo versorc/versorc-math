@@ -23,7 +23,7 @@ pub const CLIFFORD4_DP4A_GROUP_SIZE: usize = 64;
 pub const CLIFFORD4_DP4A_PAIR_BYTES: usize = 68;
 pub const CLIFFORD4_DP4A_PAIR_U32S: usize = 17;
 
-/// IEEE-754 binary32 -> binary16 (round-to-nearest-even).
+/// IEEE-754 binary32 -> binary16 (round-to-nearest-even, finite overflow clamped to max finite f16).
 #[inline(always)]
 pub fn f32_to_f16(val: f32) -> u16 {
     let bits = val.to_bits();
@@ -32,7 +32,10 @@ pub fn f32_to_f16(val: f32) -> u16 {
     let mant = bits & 0x007F_FFFF;
 
     if exp == 255 {
-        return sign | 0x7C00 | if mant != 0 { 0x0200 } else { 0 };
+        if mant != 0 {
+            return sign | 0x7E00 | ((mant >> 13) as u16); // quiet NaN
+        }
+        return sign | 0x7C00; // Inf
     }
     let new_exp = exp - 127 + 15;
     if new_exp >= 31 {
@@ -42,12 +45,19 @@ pub fn f32_to_f16(val: f32) -> u16 {
         if new_exp < -10 {
             return sign;
         }
-        let m = (mant | 0x0080_0000) >> (14 - new_exp);
-        let round = (m & 1) + ((m >> 1) & 1);
-        return sign | ((m + round) >> 1) as u16;
+        // Subnormal binary16: align 24-bit significand (1.mant) with exact RNE + sticky bit.
+        let full_mant = mant | 0x0080_0000;
+        let shift = (14 - new_exp) as u32; // in 14..=24
+        let q = full_mant >> shift;
+        let rem = full_mant & ((1u32 << shift) - 1);
+        let half = 1u32 << (shift - 1);
+        let round_up = u32::from(rem > half || (rem == half && (q & 1) != 0));
+        // Carry from 0x03FF -> 0x0400 seamlessly produces smallest normal (exp=1, mant=0).
+        return sign | (q + round_up) as u16;
     }
-    let round_bit = 0x1000 + ((mant >> 13) & 1);
-    let rounded = mant + round_bit;
+    // Normal binary16 with exact round-to-nearest-even bias (0x0FFF + lsb).
+    let round_bias = 0x0FFF + ((mant >> 13) & 1);
+    let rounded = mant + round_bias;
     if (rounded & 0x0080_0000) != 0 {
         let e = new_exp + 1;
         if e >= 31 {
@@ -147,7 +157,7 @@ fn pack_group64_refined(w: &[f32; 64]) -> (u16, [u32; 8]) {
     }
     let rms = (sum_sq / 64.0).sqrt().max(1e-8);
 
-    // Dual initialization: (1) range-covering max_abs/7.5, (2) optimal Gaussian clip ~2.75*rms/7.5
+    // Multi-initialization: (1) range-covering max_abs/7.5, (2-3) Gaussian clip ~2.75/2.35*rms/7.5
     let init_scales = [
         (max_abs / 7.5).max(1e-8),
         ((rms * 2.75) / 7.5).max(1e-8),
@@ -171,7 +181,7 @@ fn pack_group64_refined(w: &[f32; 64]) -> (u16, [u32; 8]) {
 
         let (q2, a2) = quantize_group64_step(w, a1);
         let f2 = f32_to_f16(a2);
-        let s2 = f16_to_f32(f2).max(1e-8);
+        let s2 = f16_to_f32(f2);
         let sse2 = group64_q_sse(w, &q2, s2);
         if sse2 < best_sse {
             best_sse = sse2;
@@ -179,12 +189,14 @@ fn pack_group64_refined(w: &[f32; 64]) -> (u16, [u32; 8]) {
             best_q = q2;
         }
 
-        let (q3, _) = quantize_group64_step(w, s2);
-        let sse3 = group64_q_sse(w, &q3, s2);
-        if sse3 < best_sse {
-            best_sse = sse3;
-            best_f16 = f2;
-            best_q = q3;
+        if s2 > 0.0 {
+            let (q3, _) = quantize_group64_step(w, s2);
+            let sse3 = group64_q_sse(w, &q3, s2);
+            if sse3 < best_sse {
+                best_sse = sse3;
+                best_f16 = f2;
+                best_q = q3;
+            }
         }
     }
 
@@ -537,8 +549,20 @@ pub fn dot_row_clifford4_dp4a_prepared(
     pairs_per_row: usize,
     prep: &PreparedClifford4Input,
 ) -> f32 {
-    debug_assert_eq!(row_bytes.len(), pairs_per_row * CLIFFORD4_DP4A_PAIR_BYTES);
-    debug_assert_eq!(prep.scales.len(), pairs_per_row * 2);
+    assert_eq!(
+        row_bytes.len(),
+        pairs_per_row * CLIFFORD4_DP4A_PAIR_BYTES,
+        "row_bytes length mismatch for Clifford4-DP4A"
+    );
+    let groups = pairs_per_row * 2;
+    assert!(
+        prep.scales.len() >= groups
+            && prep.q8_lo.len() >= groups
+            && prep.q8_hi.len() >= groups
+            && prep.q8_sum_x8.len() >= groups,
+        "PreparedClifford4Input buffer length too short for {} groups",
+        groups
+    );
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
@@ -783,8 +807,17 @@ pub fn matvec_clifford4_dp4a_prepared(
 ) {
     let pairs_per_row = prep.padded_cols / CLIFFORD4_DP4A_PAIR_WEIGHTS;
     let row_bytes = pairs_per_row * CLIFFORD4_DP4A_PAIR_BYTES;
+    let groups = pairs_per_row * 2;
     assert_eq!(out.len(), rows);
     assert!(bytes.len() >= rows * row_bytes);
+    assert!(
+        prep.scales.len() >= groups
+            && prep.q8_lo.len() >= groups
+            && prep.q8_hi.len() >= groups
+            && prep.q8_sum_x8.len() >= groups,
+        "PreparedClifford4Input buffer length too short for {} groups",
+        groups
+    );
 
     #[cfg(target_arch = "x86_64")]
     {
@@ -977,5 +1010,43 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn test_f32_to_f16_exhaustive_roundtrip_subnormals_and_rne() {
+        // 1. Exhaustive roundtrip across ALL 65,536 binary16 bit patterns
+        for raw in 0u16..=u16::MAX {
+            let f = f16_to_f32(raw);
+            let back = f32_to_f16(f);
+            if f.is_nan() {
+                assert!(
+                    f16_to_f32(back).is_nan(),
+                    "NaN bit pattern 0x{raw:04X} did not stay NaN (got 0x{back:04X})"
+                );
+            } else {
+                assert_eq!(
+                    back, raw,
+                    "Exact f16->f32->f16 roundtrip failed for 0x{raw:04X} (val={f:e}, got 0x{back:04X})"
+                );
+            }
+        }
+
+        // 2. Exact IEEE-754 RNE checks on subnormals and midpoints
+        assert_eq!(f32_to_f16(2.0f32.powi(-15)), 0x0200); // exact subnormal 2^-15
+        assert_eq!(f32_to_f16(2.0f32.powi(-24)), 0x0001); // min positive subnormal
+        assert_eq!(f32_to_f16(2.0f32.powi(-25)), 0x0000); // exact tie -> even 0
+        assert_eq!(f32_to_f16(2.0f32.powi(-25) * 1.0001), 0x0001); // above tie -> 0x0001
+        assert_eq!(f32_to_f16(100_000.0), 0x7BFF); // finite overflow clamps to max finite f16
+        assert_eq!(f32_to_f16(-100_000.0), 0xFBFF);
+
+        // Normal RNE midpoint tests: 1.0 + 2^-11 (exact tie, even LSB=0 -> rounds down to 1.0 = 0x3C00)
+        assert_eq!(f32_to_f16(1.0 + 2.0f32.powi(-11)), 0x3C00);
+        // 1.0 + 2^-10 + 2^-11 (exact tie, odd LSB=1 -> rounds up to even 0x3C02)
+        assert_eq!(
+            f32_to_f16(1.0 + 2.0f32.powi(-10) + 2.0f32.powi(-11)),
+            0x3C02
+        );
+        // Strictly below midpoint with odd LSB: 0x3F80_2FFF -> must stay 0x3C01
+        assert_eq!(f32_to_f16(f32::from_bits(0x3F80_2FFF)), 0x3C01);
     }
 }
