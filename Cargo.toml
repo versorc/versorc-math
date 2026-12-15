@@ -43,7 +43,7 @@ criterion = { version = "0.5", default-features = false }
 faer = { version = "0.24", default-features = false, features = ["std", "rayon", "linalg"] }
 wide = "0.7"
 glam = "0.29"
-nalgebra = "0.33"
+nalgebra = "0.35"
 proptest = "1.5"
 
 [[bench]]
