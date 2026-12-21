@@ -10,12 +10,24 @@ fn test_cayley_klein_tau_metric_transitions() {
     let d_hyp = space_hyp.geodesic_distance(&x, &y);
     assert!(d_hyp > 0.0);
 
-    // 2. Euclidean branch (tau = 0.0)
+    // 2. Euclidean limit (tau = 0.0): matches conformal_factor(0) == 2.0 and both tau -> 0^- / 0^+ limits
     let space_euc = CayleyKleinSpace::new(0.0);
     let d_euc = space_euc.geodesic_distance(&x, &y);
     let expected_euc =
-        ((0.2 - 0.4f32).powi(2) + (0.1 - (-0.1f32)).powi(2) + (0.0 - 0.2f32).powi(2)).sqrt();
+        2.0 * ((0.2 - 0.4f32).powi(2) + (0.1 - (-0.1f32)).powi(2) + (0.0 - 0.2f32).powi(2)).sqrt();
     assert!((d_euc - expected_euc).abs() < 1e-6);
+
+    // Continuity across |tau| = 1e-7 threshold (no 2x jump)
+    let d_neg = CayleyKleinSpace::new(-2e-7).geodesic_distance(&x, &y);
+    let d_pos = CayleyKleinSpace::new(2e-7).geodesic_distance(&x, &y);
+    assert!(
+        (d_neg - d_euc).abs() < 1e-4,
+        "tau=-2e-7 jumped vs tau=0: {d_neg} vs {d_euc}"
+    );
+    assert!(
+        (d_pos - d_euc).abs() < 1e-4,
+        "tau=+2e-7 jumped vs tau=0: {d_pos} vs {d_euc}"
+    );
 
     // 3. Spherical / Elliptic branch (tau = +1.0)
     let space_ell = CayleyKleinSpace::new(1.0);

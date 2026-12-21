@@ -23,6 +23,7 @@ from ._versorc_math import (
     DyadicWalshVersor,
     Clifford3BitTensor,
     PoincarePoint,
+    PoincarePoint64,
     CayleyKleinSpace,
     get_e8_roots,
     project_to_e8,
@@ -32,6 +33,10 @@ from ._versorc_math import (
     GpuComputeContext,
     UniversalComputeContext,
     DeviceBufferF32,
+    VrcLine64,
+    VrcQuire64,
+    Cl3Rotor,
+    solve_sp2_dense,
 )
 
 from . import ganja
@@ -66,6 +71,7 @@ __all__ = [
     "DyadicWalshVersor",
     "Clifford3BitTensor",
     "PoincarePoint",
+    "PoincarePoint64",
     "CayleyKleinSpace",
     "VersorBufferF32",
     "VersorBufferI32",
@@ -77,6 +83,10 @@ __all__ = [
     "GpuComputeContext",
     "UniversalComputeContext",
     "DeviceBufferF32",
+    "VrcLine64",
+    "VrcQuire64",
+    "Cl3Rotor",
+    "solve_sp2_dense",
     "ganja",
     "catalog",
     "audit",

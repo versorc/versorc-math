@@ -17,14 +17,18 @@ use std::ptr;
 use crate::cga::{CgaCircle, CgaConformalMotor, CgaPoint, CgaSphere};
 use crate::gpu::shaders::CgaTransformPushConstants;
 use crate::gpu::universal::{probe_compute_devices, UniversalComputeContext};
+use crate::kernels::vrc_line64::VrcLine64;
+use crate::kernels::vrc_subkernels::VrcQuire64;
 use crate::lattice::E8Lattice;
 use crate::multivector::{Cl2, Cl3};
 use crate::pga::{PgaLine, PgaMotor, PgaPlane, PgaPoint};
 use crate::poincare::cayley_klein::CayleyKleinSpace;
-use crate::poincare::PoincarePoint;
+use crate::poincare::{PoincarePoint, PoincarePoint64};
 use crate::quantization::clifford_3bit::{
     Clifford3BitCacheLine64, Clifford3BitTensor, LLOYD_MAX_3BIT_CENTROIDS,
 };
+use crate::rotor_basis::Cl3Rotor;
+use crate::sp2::sp2::{solve_sp2_bcsr, Sp2Config};
 use crate::sta::{LounestoClass, StaSpinor, StaVector};
 use crate::versor::{DualQuaternion, DyadicWalshVersor, Quaternion};
 
@@ -2545,6 +2549,100 @@ impl PyDualQuaternion {
     }
 }
 
+/// Python wrapper for double-precision conformal hyperbolic Poincaré Ball Point (B^d).
+#[pyclass(name = "PoincarePoint64")]
+#[derive(Clone)]
+pub struct PyPoincarePoint64 {
+    pub inner: PoincarePoint64,
+}
+
+#[pymethods]
+impl PyPoincarePoint64 {
+    #[new]
+    fn new(coords: Vec<f64>) -> Self {
+        Self {
+            inner: PoincarePoint64::new(coords),
+        }
+    }
+
+    #[classmethod]
+    fn origin(_cls: &Bound<'_, PyType>, dim: usize) -> Self {
+        Self {
+            inner: PoincarePoint64::origin(dim),
+        }
+    }
+
+    #[getter]
+    fn coords(&self) -> Vec<f64> {
+        self.inner.coords.clone()
+    }
+
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn norm(&self) -> f64 {
+        self.inner.norm()
+    }
+
+    fn norm_sq(&self) -> f64 {
+        self.inner.norm_sq()
+    }
+
+    fn lambda_factor(&self) -> f64 {
+        self.inner.lambda()
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    fn to_list(&self) -> Vec<f64> {
+        self.inner.coords.clone()
+    }
+
+    fn to_klein(&self) -> Vec<f64> {
+        self.inner.to_klein()
+    }
+
+    #[classmethod]
+    fn from_klein(_cls: &Bound<'_, PyType>, k: Vec<f64>) -> Self {
+        Self {
+            inner: PoincarePoint64::from_klein(&k),
+        }
+    }
+
+    fn geodesic_distance(&self, other: &PyPoincarePoint64) -> PyResult<f64> {
+        if self.inner.dim() != other.inner.dim() {
+            return Err(PyValueError::new_err(
+                "Dimension mismatch in geodesic_distance",
+            ));
+        }
+        Ok(self.inner.geodesic_distance(&other.inner))
+    }
+
+    fn mobius_add(&self, other: &PyPoincarePoint64) -> PyResult<Self> {
+        if self.inner.dim() != other.inner.dim() {
+            return Err(PyValueError::new_err("Dimension mismatch in mobius_add"));
+        }
+        Ok(Self {
+            inner: self.inner.mobius_add(&other.inner),
+        })
+    }
+
+    #[classmethod]
+    fn einstein_midpoint(
+        _cls: &Bound<'_, PyType>,
+        points: Vec<PyPoincarePoint64>,
+        weights: Vec<f64>,
+    ) -> PyResult<Self> {
+        if points.len() != weights.len() {
+            return Err(PyValueError::new_err("Points and weights length mismatch"));
+        }
+        let inner_pts: Vec<PoincarePoint64> = points.into_iter().map(|p| p.inner).collect();
+        Ok(Self {
+            inner: PoincarePoint64::einstein_midpoint(&inner_pts, &weights),
+        })
+    }
+}
+
 // ============================================================================
 // PYO3 WRAPPER: CAYLEY-KLEIN UNIFIED METRIC GEOMETRY
 // ============================================================================
@@ -2682,16 +2780,35 @@ enum DeviceBufferStorage {
         buf: std::sync::Mutex<crate::gpu::universal::cuda::SmartCudaBuffer<f32>>,
         len: usize,
     },
+    #[cfg(feature = "vulkan")]
+    Vulkan {
+        runtime: std::sync::Arc<UniversalComputeContext>,
+        buf: std::sync::Mutex<crate::gpu::vulkan::VulkanRawBuffer>,
+        len: usize,
+    },
     Host {
         data: std::sync::Mutex<Vec<f32>>,
     },
 }
 
 /// Persistent float32 buffer for chained GPU/host dispatches without per-op H2D/D2H copies.
-/// Uses `SmartCudaBuffer` VRAM on CUDA contexts and host memory otherwise (`is_on_gpu() == False`).
+/// Uses `SmartCudaBuffer` VRAM on CUDA, `DEVICE_LOCAL`/UMA buffers on Vulkan, and host RAM on CPU.
 #[pyclass(name = "DeviceBufferF32")]
 pub struct PyDeviceBufferF32 {
     storage: DeviceBufferStorage,
+}
+
+impl Drop for PyDeviceBufferF32 {
+    fn drop(&mut self) {
+        #[cfg(feature = "vulkan")]
+        if let DeviceBufferStorage::Vulkan { runtime, buf, .. } = &mut self.storage {
+            if let UniversalComputeContext::Vulkan(vk, _) = runtime.as_ref() {
+                if let Ok(guard) = buf.get_mut() {
+                    vk.destroy_persistent_f32(guard);
+                }
+            }
+        }
+    }
 }
 
 #[pymethods]
@@ -2700,6 +2817,8 @@ impl PyDeviceBufferF32 {
         match &self.storage {
             #[cfg(feature = "cuda")]
             DeviceBufferStorage::Cuda { len, .. } => *len,
+            #[cfg(feature = "vulkan")]
+            DeviceBufferStorage::Vulkan { len, .. } => *len,
             DeviceBufferStorage::Host { data } => data.lock().map(|d| d.len()).unwrap_or(0),
         }
     }
@@ -2708,6 +2827,8 @@ impl PyDeviceBufferF32 {
         match &self.storage {
             #[cfg(feature = "cuda")]
             DeviceBufferStorage::Cuda { .. } => true,
+            #[cfg(feature = "vulkan")]
+            DeviceBufferStorage::Vulkan { .. } => true,
             DeviceBufferStorage::Host { .. } => false,
         }
     }
@@ -2716,6 +2837,11 @@ impl PyDeviceBufferF32 {
         match &self.storage {
             #[cfg(feature = "cuda")]
             DeviceBufferStorage::Cuda { .. } => "CUDA",
+            #[cfg(feature = "vulkan")]
+            DeviceBufferStorage::Vulkan { buf, .. } => match buf.lock() {
+                Ok(g) if g.is_device_local => "Vulkan (DEVICE_LOCAL)",
+                _ => "Vulkan (UMA)",
+            },
             DeviceBufferStorage::Host { .. } => "CPU-SIMD (host buffer)",
         }
     }
@@ -2736,6 +2862,21 @@ impl PyDeviceBufferF32 {
                 guard
                     .download(&rt.stream, &mut out)
                     .map_err(|e| PyValueError::new_err(format!("Device download failed: {}", e)))?;
+                Ok(VersorBufferF32::from_vec_1d(out))
+            }
+            #[cfg(feature = "vulkan")]
+            DeviceBufferStorage::Vulkan { runtime, buf, len } => {
+                let UniversalComputeContext::Vulkan(vk, _) = runtime.as_ref() else {
+                    return Err(PyValueError::new_err(
+                        "Invalid Vulkan device buffer runtime state",
+                    ));
+                };
+                let guard = buf
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let mut out = vec![0.0f32; *len];
+                vk.download_persistent_f32(&guard, &mut out)
+                    .map_err(|e| PyValueError::new_err(format!("Vulkan download failed: {}", e)))?;
                 Ok(VersorBufferF32::from_vec_1d(out))
             }
             DeviceBufferStorage::Host { data } => {
@@ -2774,6 +2915,10 @@ impl PyDeviceBufferF32 {
                 dict.set_item("version", 3)?;
                 Ok(dict.unbind())
             }
+            #[cfg(feature = "vulkan")]
+            DeviceBufferStorage::Vulkan { .. } => Err(PyAttributeError::new_err(
+                "__cuda_array_interface__ is only available on CUDA-resident DeviceBufferF32 instances",
+            )),
             DeviceBufferStorage::Host { .. } => Err(PyAttributeError::new_err(
                 "__cuda_array_interface__ is only available on CUDA-resident DeviceBufferF32 instances",
             )),
@@ -2902,11 +3047,15 @@ impl PyGpuComputeContext {
             UniversalComputeContext::Cuda(rt) => rt
                 .synchronize()
                 .map_err(|e| PyValueError::new_err(format!("CUDA sync failed: {}", e))),
+            #[cfg(feature = "vulkan")]
+            UniversalComputeContext::Vulkan(vk, _) => vk
+                .flush_persistent()
+                .map_err(|e| PyValueError::new_err(format!("Vulkan sync failed: {}", e))),
             _ => Ok(()),
         }
     }
 
-    /// Upload a 1D float32 buffer into a persistent `DeviceBufferF32` (VRAM on CUDA, host otherwise).
+    /// Upload a 1D float32 buffer into a persistent `DeviceBufferF32` (VRAM on CUDA/Vulkan, host otherwise).
     fn upload(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<PyDeviceBufferF32> {
         with_f32_slice_1d(py, data, |slice| match self.inner.as_ref() {
             #[cfg(feature = "cuda")]
@@ -2921,6 +3070,29 @@ impl PyGpuComputeContext {
                 }
                 Ok(PyDeviceBufferF32 {
                     storage: DeviceBufferStorage::Cuda {
+                        runtime: self.inner.clone(),
+                        buf: std::sync::Mutex::new(dev),
+                        len: slice.len(),
+                    },
+                })
+            }
+            #[cfg(feature = "vulkan")]
+            UniversalComputeContext::Vulkan(vk, _) => {
+                let dev = vk
+                    .alloc_persistent_f32(slice.len())
+                    .map_err(|e| PyValueError::new_err(format!("Vulkan alloc failed: {}", e)))?;
+                if !slice.is_empty() {
+                    if let Err(e) = vk.upload_persistent_f32(&dev, slice) {
+                        let mut owned = dev;
+                        vk.destroy_persistent_f32(&mut owned);
+                        return Err(PyValueError::new_err(format!(
+                            "Vulkan upload failed: {}",
+                            e
+                        )));
+                    }
+                }
+                Ok(PyDeviceBufferF32 {
+                    storage: DeviceBufferStorage::Vulkan {
                         runtime: self.inner.clone(),
                         buf: std::sync::Mutex::new(dev),
                         len: slice.len(),
@@ -2951,6 +3123,19 @@ impl PyGpuComputeContext {
                     },
                 })
             }
+            #[cfg(feature = "vulkan")]
+            UniversalComputeContext::Vulkan(vk, _) => {
+                let dev = vk
+                    .alloc_persistent_f32(length)
+                    .map_err(|e| PyValueError::new_err(format!("Vulkan alloc failed: {}", e)))?;
+                Ok(PyDeviceBufferF32 {
+                    storage: DeviceBufferStorage::Vulkan {
+                        runtime: self.inner.clone(),
+                        buf: std::sync::Mutex::new(dev),
+                        len: length,
+                    },
+                })
+            }
             _ => Ok(PyDeviceBufferF32 {
                 storage: DeviceBufferStorage::Host {
                     data: std::sync::Mutex::new(vec![0.0f32; length]),
@@ -2959,7 +3144,7 @@ impl PyGpuComputeContext {
         }
     }
 
-    /// Persistent device-resident `y += x` (zero H2D/D2H copy on CUDA contexts).
+    /// Persistent device-resident `y += x` (zero H2D/D2H copy on CUDA/Vulkan contexts).
     #[pyo3(signature = (x, y, synchronize = false))]
     fn dispatch_vec_add_device(
         &self,
@@ -2997,6 +3182,31 @@ impl PyGpuComputeContext {
                 rt.dispatch_vec_add_device(&xg, &mut yg, _n_u32, _sync)
                     .map_err(|e| PyValueError::new_err(format!("vec_add_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: xb, .. },
+                DeviceBufferStorage::Vulkan { buf: yb, .. },
+            ) => {
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let xg = xb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let yg = yb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::VecAddPushConstants::new(_n_u32);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::VecAdd,
+                    &[&xg, &yg],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("vec_add_device failed: {}", e)))
+            }
             (_, DeviceBufferStorage::Host { data: xd }, DeviceBufferStorage::Host { data: yd }) => {
                 let xg = xd
                     .lock()
@@ -3009,14 +3219,14 @@ impl PyGpuComputeContext {
                 }
                 Ok(())
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
         }
     }
 
-    /// Persistent device-resident `out = silu(gate) * up` (zero H2D/D2H copy on CUDA contexts).
+    /// Persistent device-resident `out = silu(gate) * up` (zero H2D/D2H copy on CUDA/Vulkan contexts).
     #[pyo3(signature = (gate, up, out, synchronize = false))]
     fn dispatch_silu_mul_device(
         &self,
@@ -3067,6 +3277,35 @@ impl PyGpuComputeContext {
                 rt.dispatch_silu_mul_device(&gg, &ug, &mut og, _n_u32, _sync)
                     .map_err(|e| PyValueError::new_err(format!("silu_mul_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: gb, .. },
+                DeviceBufferStorage::Vulkan { buf: ub, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let gg = gb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let ug = ub
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::SiluMulPushConstants::new(_n_u32);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::SiluMul,
+                    &[&gg, &ug, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("silu_mul_device failed: {}", e)))
+            }
             (
                 _,
                 DeviceBufferStorage::Host { data: gd },
@@ -3085,14 +3324,14 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_silu_mul_into(&gg, &ug, &mut og)
                     .map_err(|e| PyValueError::new_err(format!("silu_mul_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
         }
     }
 
-    /// Persistent device-resident RMSNorm (zero H2D/D2H copy on CUDA contexts).
+    /// Persistent device-resident RMSNorm (zero H2D/D2H copy on CUDA/Vulkan contexts).
     #[pyo3(signature = (x, gamma, out, eps = 1e-5, synchronize = false))]
     fn dispatch_rmsnorm_device(
         &self,
@@ -3144,6 +3383,35 @@ impl PyGpuComputeContext {
                 rt.dispatch_rmsnorm_device(&xg, &gg, &mut og, _n_u32, eps, _sync)
                     .map_err(|e| PyValueError::new_err(format!("rmsnorm_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: xb, .. },
+                DeviceBufferStorage::Vulkan { buf: gb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let xg = xb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let gg = gb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::RmsNormPushConstants::new(_n_u32, eps, 0);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::RmsNorm,
+                    &[&xg, &gg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [1, 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("rmsnorm_device failed: {}", e)))
+            }
             (
                 _,
                 DeviceBufferStorage::Host { data: xd },
@@ -3162,7 +3430,7 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_rmsnorm_into(&xg, &gg, eps, &mut og)
                     .map_err(|e| PyValueError::new_err(format!("rmsnorm_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3220,6 +3488,47 @@ impl PyGpuComputeContext {
                 rt.dispatch_cl3_batch_device(&ag, &bg, op_code, &mut og, _n_u32, _sync)
                     .map_err(|e| PyValueError::new_err(format!("cl3_batch_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ab, .. },
+                DeviceBufferStorage::Vulkan { buf: bb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if op_code > 12 {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid Cl(3, 0) batch op_code {} (expected 0..=12)",
+                        op_code
+                    )));
+                }
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let bg = bb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                if !(8..=12).contains(&op_code) && bg.len < len_a {
+                    return Err(PyValueError::new_err(format!(
+                        "Binary Cl3 device op requires b.len() >= a.len() ({} vs {})",
+                        bg.len, len_a
+                    )));
+                }
+                let pc = crate::gpu::shaders::GaCl3BatchPushConstants::new(_n_u32, op_code);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::Cl3Batch,
+                    &[&ag, &bg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("cl3_batch_device failed: {}", e)))
+            }
             (
                 _,
                 DeviceBufferStorage::Host { data: ad },
@@ -3255,7 +3564,7 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_cl3_batch_into(a_mv, b_mv, op_code, o_mv)
                     .map_err(|e| PyValueError::new_err(format!("cl3_batch_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3286,6 +3595,31 @@ impl PyGpuComputeContext {
                 rt.dispatch_rope_device(&mut qg, pos, n_heads, head_dim, rope_theta, is_neox, _sync)
                     .map_err(|e| PyValueError::new_err(format!("rope_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: qb, .. },
+            ) => {
+                let qg = qb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let total_pairs = crate::gpu::common::validate_rope(qg.len, n_heads, head_dim)
+                    .map_err(|e| PyValueError::new_err(format!("rope_device failed: {}", e)))?;
+                if total_pairs == 0 {
+                    return Ok(());
+                }
+                let pc = crate::gpu::shaders::RopePushConstants::new(
+                    pos, n_heads, head_dim, rope_theta, is_neox,
+                );
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::Rope,
+                    &[&qg],
+                    bytemuck::bytes_of(&pc),
+                    [total_pairs.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("rope_device failed: {}", e)))
+            }
             (_, DeviceBufferStorage::Host { data: qd }) => {
                 let mut qg = qd
                     .lock()
@@ -3293,7 +3627,7 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_rope(&mut qg, pos, n_heads, head_dim, rope_theta, is_neox)
                     .map_err(|e| PyValueError::new_err(format!("rope_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3341,6 +3675,31 @@ impl PyGpuComputeContext {
                         PyValueError::new_err(format!("pga_transform_device failed: {}", e))
                     })
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: pb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let pg = pb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::PgaTransformPushConstants::new(_n_u32, &motor.inner);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::PgaTransform,
+                    &[&pg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("pga_transform_device failed: {}", e)))
+            }
             (_, DeviceBufferStorage::Host { data: pd }, DeviceBufferStorage::Host { data: od }) => {
                 let pg = pd
                     .lock()
@@ -3360,7 +3719,7 @@ impl PyGpuComputeContext {
                 )
                 .map_err(|e| PyValueError::new_err(format!("pga_transform_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3425,6 +3784,30 @@ impl PyGpuComputeContext {
                         PyValueError::new_err(format!("cga_transform_device failed: {}", e))
                     })
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: pb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if n_u32 == 0 {
+                    return Ok(());
+                }
+                let pg = pb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::CgaTransform,
+                    &[&pg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("cga_transform_device failed: {}", e)))
+            }
             (_, DeviceBufferStorage::Host { data: pd }, DeviceBufferStorage::Host { data: od }) => {
                 let pg = pd
                     .lock()
@@ -3442,7 +3825,7 @@ impl PyGpuComputeContext {
                         PyValueError::new_err(format!("cga_transform_device failed: {}", e))
                     })
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3500,6 +3883,47 @@ impl PyGpuComputeContext {
                 rt.dispatch_cl2_batch_device(&ag, &bg, op_code, &mut og, _n_u32, _sync)
                     .map_err(|e| PyValueError::new_err(format!("cl2_batch_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ab, .. },
+                DeviceBufferStorage::Vulkan { buf: bb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if op_code > 4 {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid Cl(2, 0) batch op_code {} (expected 0..=4)",
+                        op_code
+                    )));
+                }
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let bg = bb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                if op_code < 2 && bg.len < len_a {
+                    return Err(PyValueError::new_err(format!(
+                        "Binary Cl2 device op requires b.len() >= a.len() ({} vs {})",
+                        bg.len, len_a
+                    )));
+                }
+                let pc = crate::gpu::shaders::Cl2BatchPushConstants::new(_n_u32, op_code);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::Cl2Batch,
+                    &[&ag, &bg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("cl2_batch_device failed: {}", e)))
+            }
             (
                 _,
                 DeviceBufferStorage::Host { data: ad },
@@ -3535,7 +3959,7 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_cl2_batch_into(a_mv, b_mv, op_code, o_mv)
                     .map_err(|e| PyValueError::new_err(format!("cl2_batch_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3593,6 +4017,48 @@ impl PyGpuComputeContext {
                 rt.dispatch_quat_batch_device(&ag, &bg, op_code, &mut og, _n_u32, _sync)
                     .map_err(|e| PyValueError::new_err(format!("quat_batch_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ab, .. },
+                DeviceBufferStorage::Vulkan { buf: bb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if op_code > 2 {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid Quaternion batch op_code {} (expected 0..=2)",
+                        op_code
+                    )));
+                }
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let bg = bb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let expected_b = if op_code == 2 { len_a * 2 } else { len_a };
+                if bg.len < expected_b {
+                    return Err(PyValueError::new_err(format!(
+                        "Quat device op {} requires b.len() >= {} (got {})",
+                        op_code, expected_b, bg.len
+                    )));
+                }
+                let pc = crate::gpu::shaders::QuatBatchPushConstants::new(_n_u32, op_code);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::QuatBatch,
+                    &[&ag, &bg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("quat_batch_device failed: {}", e)))
+            }
             (
                 _,
                 DeviceBufferStorage::Host { data: ad },
@@ -3616,7 +4082,7 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_quat_batch_into(a_mv, &bg, op_code, o_mv)
                     .map_err(|e| PyValueError::new_err(format!("quat_batch_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3686,6 +4152,53 @@ impl PyGpuComputeContext {
                 )
                 .map_err(|e| PyValueError::new_err(format!("poincare_batch_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ub, .. },
+                DeviceBufferStorage::Vulkan { buf: vb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if op_code > 5 {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid Poincare batch op_code {} (expected 0..=5)",
+                        op_code
+                    )));
+                }
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let ug = ub
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let vg = vb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let is_binary = matches!(op_code, 0 | 1 | 5);
+                if is_binary && vg.len < len_u {
+                    return Err(PyValueError::new_err(format!(
+                        "Binary Poincare device op requires v.len() >= u.len() ({} vs {})",
+                        vg.len, len_u
+                    )));
+                }
+                let pc = crate::gpu::shaders::PoincareBatchPushConstants::new(
+                    _n_u32,
+                    op_code,
+                    sphere_center,
+                    sphere_radius,
+                );
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::PoincareBatch,
+                    &[&ug, &vg, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("poincare_batch_device failed: {}", e)))
+            }
             (
                 _,
                 DeviceBufferStorage::Host { data: ud },
@@ -3728,7 +4241,7 @@ impl PyGpuComputeContext {
                 )
                 .map_err(|e| PyValueError::new_err(format!("poincare_batch_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3774,6 +4287,37 @@ impl PyGpuComputeContext {
                 rt.dispatch_sta_batch_device(&ig, op_code, &mut og, _n_u32, _sync)
                     .map_err(|e| PyValueError::new_err(format!("sta_batch_device failed: {}", e)))
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ib, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if op_code > 1 {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid STA batch op_code {} (expected 0..=1)",
+                        op_code
+                    )));
+                }
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let ig = ib
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::StaBatchPushConstants::new(_n_u32, op_code);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::StaBatch,
+                    &[&ig, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("sta_batch_device failed: {}", e)))
+            }
             (_, DeviceBufferStorage::Host { data: id }, DeviceBufferStorage::Host { data: od }) => {
                 let ig = id
                     .lock()
@@ -3789,7 +4333,7 @@ impl PyGpuComputeContext {
                 crate::gpu::common::cpu_sta_batch_into(in_mv, op_code, out_mv)
                     .map_err(|e| PyValueError::new_err(format!("sta_batch_device failed: {}", e)))
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -3837,6 +4381,39 @@ impl PyGpuComputeContext {
                         PyValueError::new_err(format!("quant_lattice_batch_device failed: {}", e))
                     })
             }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ib, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if op_code > 2 {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid quant/lattice batch op_code {} (expected 0..=2)",
+                        op_code
+                    )));
+                }
+                if _n_u32 == 0 {
+                    return Ok(());
+                }
+                let ig = ib
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::QuantLatticeBatchPushConstants::new(_n_u32, op_code);
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::QuantLatticeBatch,
+                    &[&ig, &og],
+                    bytemuck::bytes_of(&pc),
+                    [_n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| {
+                    PyValueError::new_err(format!("quant_lattice_batch_device failed: {}", e))
+                })
+            }
             (_, DeviceBufferStorage::Host { data: id }, DeviceBufferStorage::Host { data: od }) => {
                 let ig = id
                     .lock()
@@ -3853,7 +4430,7 @@ impl PyGpuComputeContext {
                     |e| PyValueError::new_err(format!("quant_lattice_batch_device failed: {}", e)),
                 )
             }
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
             _ => Err(PyValueError::new_err(
                 "Mismatched DeviceBufferF32 storage tier or backend",
             )),
@@ -4252,6 +4829,379 @@ impl PyGpuComputeContext {
     }
 }
 
+// ============================================================================
+// LOW-LEVEL KERNEL, ROTOR, AND SP2 BINDINGS
+// ============================================================================
+
+fn extract_f64_2d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f64>, usize, usize)> {
+    if let Ok(buf) = PyBuffer::<f64>::get(obj) {
+        if buf.dimensions() == 2 && buf.is_c_contiguous() {
+            let shape = buf.shape();
+            let rows = shape[0];
+            let cols = shape[1];
+            let slice = buf
+                .as_slice(py)
+                .ok_or_else(|| PyBufferError::new_err("Failed to read 2D f64 buffer"))?;
+            let out: Vec<f64> = slice.iter().map(|cell| cell.get()).collect();
+            return Ok((out, rows, cols));
+        }
+    }
+    let mut flat = Vec::new();
+    let mut rows = 0usize;
+    let mut expected_cols: Option<usize> = None;
+    for row_res in obj.try_iter()? {
+        let row_obj = row_res?;
+        let mut row_len = 0usize;
+        for item_res in row_obj.try_iter()? {
+            flat.push(item_res?.extract::<f64>()?);
+            row_len += 1;
+        }
+        if let Some(cols) = expected_cols {
+            if row_len != cols {
+                return Err(PyValueError::new_err(format!(
+                    "Ragged 2D input at row {}: expected {} columns, got {}",
+                    rows, cols, row_len
+                )));
+            }
+        } else {
+            expected_cols = Some(row_len);
+        }
+        rows += 1;
+    }
+    Ok((flat, rows, expected_cols.unwrap_or(0)))
+}
+
+/// 64-byte cache-line aligned SoA Clifford block (`scales: [i16; 8]`, Q2.30 magnitudes).
+#[pyclass(name = "VrcLine64")]
+#[derive(Clone)]
+pub struct PyVrcLine64 {
+    inner: VrcLine64,
+}
+
+#[pymethods]
+impl PyVrcLine64 {
+    #[new]
+    fn new(values: [f64; 8], basis_masks: [u8; 8]) -> Self {
+        Self {
+            inner: VrcLine64::from_f64_slice(&values, &basis_masks),
+        }
+    }
+
+    #[classmethod]
+    fn from_f32(_cls: &Bound<'_, PyType>, values: [f32; 8], basis_masks: [u8; 8]) -> Self {
+        Self {
+            inner: VrcLine64::from_f32_slice(&values, &basis_masks),
+        }
+    }
+
+    fn to_f64_list(&self) -> Vec<f64> {
+        self.inner.to_f64_array().to_vec()
+    }
+
+    fn to_f32_list(&self) -> Vec<f32> {
+        self.inner.to_f32_array().to_vec()
+    }
+
+    #[getter]
+    fn scales(&self) -> Vec<i16> {
+        self.inner.scales.to_vec()
+    }
+
+    #[getter]
+    fn blades(&self) -> Vec<u8> {
+        self.inner.blades.to_vec()
+    }
+
+    #[getter]
+    fn meta(&self) -> Vec<u8> {
+        self.inner.meta.to_vec()
+    }
+
+    fn geo_mul(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.geo_mul_auto(&other.inner),
+        }
+    }
+
+    fn wedge(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.wedge(&other.inner),
+        }
+    }
+
+    fn left_contraction(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.left_contraction(&other.inner),
+        }
+    }
+
+    fn add_same_blade(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.add_same_blade(&other.inner),
+        }
+    }
+
+    fn add_arbitrary_scale(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.add_arbitrary_scale_slow(&other.inner),
+        }
+    }
+
+    fn versor_sandwich_unit(&self, x: &Self) -> Self {
+        Self {
+            inner: self.inner.versor_sandwich_unit(&x.inner),
+        }
+    }
+}
+
+/// 64-byte 448-bit exact two's-complement super-accumulator (Kulisch / Mini-Quire).
+#[pyclass(name = "VrcQuire64")]
+#[derive(Clone)]
+pub struct PyVrcQuire64 {
+    inner: VrcQuire64,
+}
+
+#[pymethods]
+impl PyVrcQuire64 {
+    #[new]
+    #[pyo3(signature = (base_exp = -128))]
+    fn new(base_exp: i16) -> Self {
+        Self {
+            inner: VrcQuire64::with_base_exp(base_exp),
+        }
+    }
+
+    fn accumulate_f64(&mut self, value: f64) {
+        self.inner.accumulate_f64(value);
+    }
+
+    fn accumulate_line(&mut self, line: &PyVrcLine64) {
+        self.inner.accumulate_line(&line.inner);
+    }
+
+    fn merge(&mut self, other: &Self) -> PyResult<()> {
+        if self.inner.base_exp != other.inner.base_exp {
+            return Err(PyValueError::new_err(format!(
+                "VrcQuire64::merge requires matching base_exp ({} vs {})",
+                self.inner.base_exp, other.inner.base_exp
+            )));
+        }
+        self.inner.merge(&other.inner);
+        Ok(())
+    }
+
+    fn to_f64(&self) -> f64 {
+        self.inner.to_f64()
+    }
+
+    #[getter]
+    fn meta(&self) -> u8 {
+        self.inner.meta
+    }
+
+    #[getter]
+    fn count(&self) -> u32 {
+        self.inner.count
+    }
+
+    #[getter]
+    fn base_exp(&self) -> i16 {
+        self.inner.base_exp
+    }
+
+    #[staticmethod]
+    fn dot_f32_exact(py: Python<'_>, a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<f64> {
+        with_f32_slice_1d(py, a, |sa| {
+            with_f32_slice_1d(py, b, |sb| {
+                if sa.len() != sb.len() {
+                    return Err(PyValueError::new_err(format!(
+                        "dot_f32_exact slice length mismatch ({} vs {})",
+                        sa.len(),
+                        sb.len()
+                    )));
+                }
+                Ok(VrcQuire64::dot_f32_exact(sa, sb))
+            })
+        })
+    }
+
+    #[staticmethod]
+    fn sum_f64_exact(values: Vec<f64>) -> f64 {
+        VrcQuire64::sum_f64_exact(&values)
+    }
+}
+
+/// Branchless, trigonometry-free `Cl(3, 0)` rotor aligning local `e3` to an internuclear vector.
+#[pyclass(name = "Cl3Rotor")]
+#[derive(Clone)]
+pub struct PyCl3Rotor {
+    inner: Cl3Rotor,
+}
+
+#[pymethods]
+impl PyCl3Rotor {
+    #[new]
+    #[pyo3(signature = (s = 1.0, b23 = 0.0, b31 = 0.0, b12 = 0.0))]
+    fn new(s: f64, b23: f64, b31: f64, b12: f64) -> Self {
+        Self {
+            inner: Cl3Rotor { s, b23, b31, b12 },
+        }
+    }
+
+    #[getter]
+    fn s(&self) -> f64 {
+        self.inner.s
+    }
+
+    #[getter]
+    fn b23(&self) -> f64 {
+        self.inner.b23
+    }
+
+    #[getter]
+    fn b31(&self) -> f64 {
+        self.inner.b31
+    }
+
+    #[getter]
+    fn b12(&self) -> f64 {
+        self.inner.b12
+    }
+
+    #[classmethod]
+    fn align_z_to_vec(_cls: &Bound<'_, PyType>, dx: f64, dy: f64, dz: f64) -> (Self, f64) {
+        let (rotor, r) = Cl3Rotor::align_z_to_vec(dx, dy, dz);
+        (Self { inner: rotor }, r)
+    }
+
+    #[classmethod]
+    fn align_z_to_unit_vec(_cls: &Bound<'_, PyType>, ux: f64, uy: f64, uz: f64) -> Self {
+        Self {
+            inner: Cl3Rotor::align_z_to_unit_vec(ux, uy, uz),
+        }
+    }
+
+    fn compose(&self, other: &Self) -> Self {
+        Self {
+            inner: self.inner.compose(&other.inner),
+        }
+    }
+
+    fn renormalize(&mut self) {
+        self.inner.renormalize();
+    }
+
+    fn rotate_vec(&self, v: [f64; 3]) -> [f64; 3] {
+        self.inner.rotate_vec(v)
+    }
+
+    fn to_basis_vectors(&self) -> [[f64; 3]; 3] {
+        self.inner.to_basis_vectors()
+    }
+
+    fn to_mopac_p_matrix(&self) -> [[f64; 3]; 3] {
+        self.inner.to_mopac_p_matrix()
+    }
+
+    fn to_d_orbital_matrix(&self) -> [[f64; 5]; 5] {
+        self.inner.to_d_orbital_matrix()
+    }
+
+    #[staticmethod]
+    fn mopac_p_from_vec_with_r(dx: f64, dy: f64, dz: f64, r: f64) -> [[f64; 3]; 3] {
+        Cl3Rotor::mopac_p_from_vec_with_r(dx, dy, dz, r)
+    }
+
+    #[staticmethod]
+    fn mopac_pd_from_vec_with_r(
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        r: f64,
+    ) -> ([[f64; 3]; 3], [[f64; 5]; 5]) {
+        Cl3Rotor::mopac_pd_from_vec_with_r(dx, dy, dz, r)
+    }
+}
+
+/// Runs Niklasson SP2 spectral purification on a symmetric dense matrix using BCSR sparse algebra.
+/// Returns `(density_matrix_2d, diagnostics_dict)`.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (fock, atom_orb_offsets, n_occ, tau = 1e-9, max_iter = 40, diff_tol = 1e-7, trace_tol = 2e-9, parallel = true))]
+fn solve_sp2_dense(
+    py: Python<'_>,
+    fock: &Bound<'_, PyAny>,
+    atom_orb_offsets: Vec<u32>,
+    n_occ: usize,
+    tau: f64,
+    max_iter: usize,
+    diff_tol: f64,
+    trace_tol: f64,
+    parallel: bool,
+) -> PyResult<(Vec<Vec<f64>>, Py<PyDict>)> {
+    let (flat, rows, cols) = extract_f64_2d(py, fock)?;
+    if rows == 0 || rows != cols {
+        return Err(PyValueError::new_err(format!(
+            "solve_sp2_dense requires a non-empty square matrix, got [{}, {}]",
+            rows, cols
+        )));
+    }
+    if flat.iter().any(|v| !v.is_finite()) {
+        return Err(PyValueError::new_err(
+            "solve_sp2_dense requires all finite entries in fock",
+        ));
+    }
+    if atom_orb_offsets.len() < 2 {
+        return Err(PyValueError::new_err(
+            "atom_orb_offsets must contain at least 2 entries",
+        ));
+    }
+    if atom_orb_offsets[0] != 0 {
+        return Err(PyValueError::new_err("atom_orb_offsets must start at 0"));
+    }
+    for pair in atom_orb_offsets.windows(2) {
+        if pair[1] <= pair[0] {
+            return Err(PyValueError::new_err(
+                "atom_orb_offsets must be strictly increasing",
+            ));
+        }
+    }
+    if *atom_orb_offsets.last().unwrap() as usize != rows {
+        return Err(PyValueError::new_err(format!(
+            "atom_orb_offsets final entry ({}) must match matrix dimension ({})",
+            atom_orb_offsets.last().unwrap(),
+            rows
+        )));
+    }
+    if n_occ > rows {
+        return Err(PyValueError::new_err(format!(
+            "n_occ ({}) cannot exceed matrix dimension ({})",
+            n_occ, rows
+        )));
+    }
+
+    let cfg = Sp2Config {
+        tau,
+        max_iter,
+        diff_tol,
+        trace_tol,
+        parallel,
+    };
+    let res = solve_sp2_bcsr(&flat, &atom_orb_offsets, rows, n_occ, &cfg);
+    let dense = res.density.to_dense_row_major();
+    let matrix: Vec<Vec<f64>> = dense.chunks_exact(rows).map(|r| r.to_vec()).collect();
+    let diag = PyDict::new(py);
+    diag.set_item("iterations", res.diagnostics.iterations)?;
+    diag.set_item("converged", res.diagnostics.converged)?;
+    diag.set_item("gershgorin_min", res.diagnostics.gershgorin_min)?;
+    diag.set_item("gershgorin_max", res.diagnostics.gershgorin_max)?;
+    diag.set_item("final_diff_frob", res.diagnostics.final_diff_frob)?;
+    diag.set_item("final_trace", res.diagnostics.final_trace)?;
+    diag.set_item("final_nnz_blocks", res.diagnostics.final_nnz_blocks)?;
+    diag.set_item("final_block_density", res.diagnostics.final_block_density)?;
+    Ok((matrix, diag.unbind()))
+}
+
 /// Native PyO3 module definition for `versorc_math`.
 #[pymodule]
 pub fn _versorc_math(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -4274,12 +5224,17 @@ pub fn _versorc_math(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDyadicWalshVersor>()?;
     m.add_class::<PyClifford3BitTensor>()?;
     m.add_class::<PyPoincarePoint>()?;
+    m.add_class::<PyPoincarePoint64>()?;
     m.add_class::<PyCayleyKleinSpace>()?;
+    m.add_class::<PyVrcLine64>()?;
+    m.add_class::<PyVrcQuire64>()?;
+    m.add_class::<PyCl3Rotor>()?;
     m.add_function(wrap_pyfunction!(get_e8_roots, m)?)?;
     m.add_function(wrap_pyfunction!(project_to_e8, m)?)?;
     m.add_function(wrap_pyfunction!(project_to_d8, m)?)?;
     m.add_function(wrap_pyfunction!(get_lloyd_max_3bit_centroids, m)?)?;
     m.add_function(wrap_pyfunction!(fwht, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_sp2_dense, m)?)?;
 
     m.add_class::<PyGpuComputeContext>()?;
     m.add_class::<PyDeviceBufferF32>()?;

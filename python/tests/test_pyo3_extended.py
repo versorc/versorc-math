@@ -127,9 +127,11 @@ class TestVulkanGpuComputeContextPython(unittest.TestCase):
     def setUp(self):
         if not hasattr(vm, "GpuComputeContext"):
             self.skipTest("Built without vulkan feature")
+        self.devices = vm.GpuComputeContext.probe_devices()
+        if not self.devices:
+            self.skipTest("No physical CUDA/Vulkan GPU available in this environment")
         try:
-            self.devices = vm.GpuComputeContext.probe_devices()
-            self.ctx = vm.GpuComputeContext.init()
+            self.ctx = vm.GpuComputeContext.init("vulkan")
         except Exception as exc:
             self.skipTest(f"Vulkan physical GPU unavailable: {exc}")
 
@@ -329,7 +331,7 @@ class TestUniversalComputeContextPython(unittest.TestCase):
         self.assertTrue(diff.passed, msg=diff.format_summary())
 
     def test_persistent_device_buffer_chain_and_aliasing_guard(self):
-        for backend in ("cpu", "cuda"):
+        for backend in ("cpu", "vulkan", "cuda"):
             try:
                 ctx = vm.UniversalComputeContext.init(backend)
             except ValueError:
@@ -348,7 +350,9 @@ class TestUniversalComputeContextPython(unittest.TestCase):
             rn_d = ctx.alloc(n)
 
             self.assertEqual(len(o_d), n)
-            self.assertEqual(o_d.is_on_gpu(), backend == "cuda")
+            self.assertEqual(o_d.is_on_gpu(), backend in ("vulkan", "cuda"))
+            if backend == "vulkan":
+                self.assertIn("Vulkan", o_d.backend_name())
 
             ctx.dispatch_silu_mul_device(g_d, u_d, o_d, synchronize=False)
             ctx.dispatch_vec_add_device(a_d, o_d, synchronize=False)
@@ -476,6 +480,137 @@ class TestUniversalComputeContextPython(unittest.TestCase):
             cm.transform_point([4.0, 0.0, 0.0]).to_euclidean(),
             abs_tol=1e-6,
         )
+
+    def test_low_level_vrc_rotor_and_sp2_bindings(self):
+        # 1. VrcLine64 encode/decode + geometric/wedge/contraction/add/sandwich
+        a = vm.VrcLine64([1.0, 2.0, 3.0, -4.0, 0.5, -0.25, 1.5, 0.0], [1, 2, 4, 0, 1, 2, 4, 0])
+        b = vm.VrcLine64([2.0, -1.0, 0.5, 1.0, 0.25, 0.5, -1.0, 0.0], [2, 1, 4, 0, 2, 1, 4, 0])
+        assert_vec_close(self, a.to_f64_list(), [1.0, 2.0, 3.0, -4.0, 0.5, -0.25, 1.5, 0.0], abs_tol=1e-8)
+        self.assertEqual(len(a.scales), 8)
+        self.assertEqual(len(a.blades), 8)
+        self.assertEqual(len(a.meta), 8)
+        a32 = vm.VrcLine64.from_f32([1.0, -2.0, 0.5, 0.25, 0.0, 3.0, -1.5, 4.0], [0, 1, 2, 4, 0, 1, 2, 4])
+        assert_vec_close(self, a32.to_f32_list(), [1.0, -2.0, 0.5, 0.25, 0.0, 3.0, -1.5, 4.0], abs_tol=1e-6)
+        gp = a.geo_mul(b)
+        self.assertEqual(len(gp.to_f64_list()), 8)
+        self.assertEqual(gp.blades[0] & 0x0F, 3)  # e1 * e2 = e12
+        self.assertTrue(math.isclose(gp.to_f64_list()[0], 2.0, abs_tol=1e-8))
+        wd = a.wedge(b)
+        self.assertEqual(len(wd.to_f64_list()), 8)
+        lc = a.left_contraction(b)
+        self.assertEqual(len(lc.to_f64_list()), 8)
+        sa = a.add_same_blade(a)
+        assert_vec_close(self, sa.to_f64_list(), [2.0 * v for v in a.to_f64_list()], abs_tol=1e-8)
+        arb = a.add_arbitrary_scale(vm.VrcLine64([0.5, 0.25, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1, 2, 4, 0, 1, 2, 4, 0]))
+        self.assertTrue(math.isclose(arb.to_f64_list()[0], 1.5, abs_tol=1e-8))
+        unit_r = vm.VrcLine64([1.0] * 8, [0] * 8)
+        assert_vec_close(self, unit_r.versor_sandwich_unit(a).to_f64_list(), a.to_f64_list(), abs_tol=1e-8)
+
+        # 2. VrcQuire64 exact cancellation & merge
+        q = vm.VrcQuire64()
+        q.accumulate_f64(1.0e20)
+        q.accumulate_f64(1.0)
+        q.accumulate_f64(-1.0e20)
+        self.assertEqual(q.to_f64(), 1.0)
+        self.assertEqual(q.count, 3)
+        self.assertEqual(q.base_exp, -128)
+        q2 = vm.VrcQuire64()
+        q2.accumulate_line(vm.VrcLine64([0.5, -0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0] * 8))
+        q.merge(q2)
+        self.assertEqual(q.to_f64(), 1.25)
+        self.assertEqual(vm.VrcQuire64.sum_f64_exact([1.0e18, 2.5, -1.0e18]), 2.5)
+        dot_val = vm.VrcQuire64.dot_f32_exact(
+            array.array("f", [1.0e6, 1.0, -1.0e6]),
+            array.array("f", [1.0e6, 2.0, 1.0e6]),
+        )
+        self.assertEqual(dot_val, 2.0)
+        with self.assertRaises(ValueError):
+            q.merge(vm.VrcQuire64(base_exp=-64))
+        with self.assertRaises(ValueError):
+            vm.VrcQuire64.dot_f32_exact([1.0, 2.0], [1.0])
+
+        # 3. Cl3Rotor alignment, composition, orthogonality, MOPAC p/d matrices
+        rotor, norm = vm.Cl3Rotor.align_z_to_vec(1.0, 2.0, 2.0)
+        self.assertTrue(math.isclose(norm, 3.0, abs_tol=1e-12))
+        z_rot = rotor.rotate_vec([0.0, 0.0, 1.0])
+        assert_vec_close(self, z_rot, [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0], abs_tol=1e-12)
+        r_unit = vm.Cl3Rotor.align_z_to_unit_vec(0.0, 0.0, -1.0)
+        assert_vec_close(self, r_unit.rotate_vec([0.0, 0.0, 1.0]), [0.0, 0.0, -1.0], abs_tol=1e-12)
+        composed = rotor.compose(r_unit)
+        composed.renormalize()
+        r_norm2 = composed.s**2 + composed.b23**2 + composed.b31**2 + composed.b12**2
+        self.assertTrue(math.isclose(r_norm2, 1.0, abs_tol=1e-12))
+        basis = rotor.to_basis_vectors()
+        for i in range(3):
+            for j in range(3):
+                dot = sum(basis[i][k] * basis[j][k] for k in range(3))
+                self.assertTrue(math.isclose(dot, 1.0 if i == j else 0.0, abs_tol=1e-12))
+        p_mat = rotor.to_mopac_p_matrix()
+        p_fast = vm.Cl3Rotor.mopac_p_from_vec_with_r(1.0, 2.0, 2.0, 3.0)
+        for row_a, row_b in zip(p_mat, p_fast):
+            assert_vec_close(self, row_a, row_b, abs_tol=1e-12)
+        d_mat = rotor.to_d_orbital_matrix()
+        p_pd, d_pd = vm.Cl3Rotor.mopac_pd_from_vec_with_r(1.0, 2.0, 2.0, 3.0)
+        self.assertEqual(len(d_mat), 5)
+        for row_a, row_b in zip(p_mat, p_pd):
+            assert_vec_close(self, row_a, row_b, abs_tol=1e-12)
+        for row_a, row_b in zip(d_mat, d_pd):
+            assert_vec_close(self, row_a, row_b, abs_tol=1e-12)
+
+        # 4. solve_sp2_dense on a symmetric block-diagonal matrix (exact closed-shell trace & idempotency)
+        n = 6
+        offsets = [0, 3, 6]
+        fock = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            fock[i][i] = -10.0 if i % 2 == 0 else 4.0
+        for b in (0, 3):
+            fock[b][b + 1] = fock[b + 1][b] = 0.25
+            fock[b + 1][b + 2] = fock[b + 2][b + 1] = -0.15
+        density, diag = vm.solve_sp2_dense(fock, offsets, n_occ=3, tau=1e-10, max_iter=40, diff_tol=1e-10, trace_tol=1e-10)
+        self.assertTrue(diag["converged"])
+        self.assertEqual(len(density), n)
+        trace = sum(density[i][i] for i in range(n))
+        self.assertTrue(math.isclose(trace, 6.0, abs_tol=1e-9))
+        # P^2 == 2 * P for closed-shell density
+        for i in range(n):
+            for j in range(n):
+                p2_ij = sum(density[i][k] * density[k][j] for k in range(n))
+                self.assertTrue(math.isclose(p2_ij, 2.0 * density[i][j], abs_tol=1e-8))
+        with self.assertRaises(ValueError):
+            vm.solve_sp2_dense([[1.0, 0.0], [0.0, 1.0]], [0, 1, 3], n_occ=1)
+        with self.assertRaises(ValueError):
+            vm.solve_sp2_dense([[1.0, float("nan")], [0.0, 1.0]], [0, 2], n_occ=1)
+
+    def test_poincare64_cayley_klein_continuity_and_cga_plane_sign(self):
+        # 1. PoincarePoint64 preserves near-boundary precision up to k = 12 (beyond f32 clamp)
+        v = vm.PoincarePoint64([0.0, 0.35])
+        u = vm.PoincarePoint64([1.0 - 1e-10, 0.0])
+        d_f64 = u.geodesic_distance(v)
+        self.assertTrue(math.isfinite(d_f64) and d_f64 > 23.0)
+        m = u.mobius_add(v)
+        self.assertLess(m.norm(), 1.0)
+        # Roundtrip Klein conversion (in Klein coords 1 - ||k|| ~ (1 - ||u||)^2 / 2, ~12 digits lost at 1-1e-6 in f64)
+        u_klein = vm.PoincarePoint64([1.0 - 1e-5, 0.0])
+        u_rt = vm.PoincarePoint64.from_klein(u_klein.to_klein())
+        self.assertTrue(math.isclose(u_rt.coords[0], u_klein.coords[0], rel_tol=1e-10))
+        # At 1 - 1e-10, to_klein -> from_klein saturates safely inside ||x|| < 1
+        self.assertLess(vm.PoincarePoint64.from_klein(u.to_klein()).norm(), 1.0)
+        mid = vm.PoincarePoint64.einstein_midpoint([vm.PoincarePoint64([0.0, 0.0]), v], [1.0, 1.0])
+        self.assertEqual(mid.dim(), 2)
+        self.assertGreater(mid.coords[1], 0.0)
+
+        # 2. CayleyKleinSpace geodesic_distance continuous across |tau| = 1e-7 (matches lambda_0 = 2)
+        p0, p1 = [0.1, 0.0, 0.0], [0.2, 0.0, 0.0]
+        d_euc = vm.CayleyKleinSpace.euclidean().distance(p0, p1)
+        self.assertTrue(math.isclose(d_euc, 0.2, abs_tol=1e-6))
+        self.assertTrue(math.isclose(vm.CayleyKleinSpace(-2e-7).distance(p0, p1), d_euc, abs_tol=1e-4))
+        self.assertTrue(math.isclose(vm.CayleyKleinSpace(2e-7).distance(p0, p1), d_euc, abs_tol=1e-4))
+
+        # 3. CgaCircle.from_sphere_plane obeys n.x - d = 0 (plane z = +3 has d = +3)
+        sph = vm.CgaSphere(0.0, 0.0, 0.0, 5.0)
+        circle = vm.CgaCircle.from_sphere_plane(sph, [0.0, 0.0, 1.0], 3.0)
+        assert_vec_close(self, circle.center, [0.0, 0.0, 3.0], abs_tol=1e-5)
+        self.assertTrue(math.isclose(circle.radius, 4.0, abs_tol=1e-5))
 
 
 if __name__ == "__main__":

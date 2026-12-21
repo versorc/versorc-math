@@ -215,43 +215,65 @@ public float3 cga_spherical_inversion(float3 p, float3 center, float radius) {
     return center + diff * factor;
 }
 
+static const float POINCARE_EPS_BOUNDARY = 1e-5;
+static const float POINCARE_MAX_NORM_SQ = (1.0 - POINCARE_EPS_BOUNDARY) * (1.0 - POINCARE_EPS_BOUNDARY);
+
+float3 poincare_clamp(float3 p) {
+    float n2 = dot(p, p);
+    if (n2 >= POINCARE_MAX_NORM_SQ) {
+        return p * ((1.0 - POINCARE_EPS_BOUNDARY) / max(sqrt(n2), 1e-7));
+    }
+    return p;
+}
+
+float safe_two_asinh(float x) {
+    // Cancellation-free 2 * asinh(x) for x >= 0 (avoids sqrt(z^2 - 1) near z = 1 and overflow at large x).
+    if (x > 1e18) {
+        return 2.0 * (log(x) + 0.6931471805599453);
+    }
+    return 2.0 * log(x + sqrt(x * x + 1.0));
+}
+
 public float3 poincare_mobius_add(float3 u, float3 v) {
-    float u2 = dot(u, u);
-    float v2 = dot(v, v);
+    float u2 = min(dot(u, u), POINCARE_MAX_NORM_SQ);
+    float v2 = min(dot(v, v), POINCARE_MAX_NORM_SQ);
     float uv2 = 2.0 * dot(u, v);
     float denom = 1.0 + uv2 + u2 * v2;
-    if (abs(denom) < 1e-12) return u;
     float3 num = (1.0 + uv2 + v2) * u + (1.0 - u2) * v;
-    return num / denom;
+    float inv_denom = 1.0 / max(denom, 1e-7);
+    return poincare_clamp(num * inv_denom);
 }
 
 public float poincare_distance(float3 u, float3 v) {
-    float u2 = min(dot(u, u), 0.999999);
-    float v2 = min(dot(v, v), 0.999999);
+    float u2_raw = dot(u, u);
+    float v2_raw = dot(v, v);
     float3 diff = u - v;
     float diff2 = dot(diff, diff);
-    float denom = (1.0 - u2) * (1.0 - v2);
-    if (denom <= 1e-12) return 0.0;
-    float alpha = 1.0 + 2.0 * diff2 / denom;
-    return log(alpha + sqrt(max(alpha * alpha - 1.0, 0.0)));
+    if (!isfinite(diff2) || !isfinite(u2_raw) || !isfinite(v2_raw)) {
+        return asfloat(0x7f800000u);
+    }
+    float u2 = min(u2_raw, POINCARE_MAX_NORM_SQ);
+    float v2 = min(v2_raw, POINCARE_MAX_NORM_SQ);
+    float denom = max((1.0 - u2) * (1.0 - v2), 1e-12);
+    float arg = sqrt(diff2 / denom);
+    return safe_two_asinh(arg);
 }
 
 public float3 poincare_to_klein(float3 p) {
-    float p2 = dot(p, p);
+    float p2 = min(dot(p, p), POINCARE_MAX_NORM_SQ);
     return (2.0 / (1.0 + p2)) * p;
 }
 
 public float3 klein_to_poincare(float3 k) {
-    float k2 = dot(k, k);
-    if (k2 >= 1.0) k2 = 0.999999;
-    return k / (1.0 + sqrt(max(1.0 - k2, 1e-12)));
+    float k2 = min(dot(k, k), POINCARE_MAX_NORM_SQ);
+    return poincare_clamp(k / (1.0 + sqrt(max(1.0 - k2, 1e-12))));
 }
 
 public float3 poincare_einstein_midpoint(float3 u, float3 v) {
     float3 ku = poincare_to_klein(u);
     float3 kv = poincare_to_klein(v);
-    float ku2 = min(dot(ku, ku), 0.99999);
-    float kv2 = min(dot(kv, kv), 0.99999);
+    float ku2 = min(dot(ku, ku), POINCARE_MAX_NORM_SQ);
+    float kv2 = min(dot(kv, kv), POINCARE_MAX_NORM_SQ);
     float gu = 1.0 / max(sqrt(1.0 - ku2), 1e-7);
     float gv = 1.0 / max(sqrt(1.0 - kv2), 1e-7);
     float sum_g = gu + gv;

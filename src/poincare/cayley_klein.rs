@@ -48,7 +48,7 @@ impl CayleyKleinSpace {
     /// - For tau >= 0: unbounded (f32::INFINITY).
     #[inline]
     pub fn max_radius(&self) -> f32 {
-        if self.tau < -1e-7 {
+        if self.tau < 0.0 {
             1.0f32 / (-self.tau).sqrt()
         } else {
             f32::INFINITY
@@ -92,36 +92,34 @@ impl CayleyKleinSpace {
         }
 
         if self.tau.abs() < 1e-7 {
-            // Euclidean limit: ||x - y||
-            return diff_sq.sqrt();
+            // Continuous limit matching conformal_factor(0) == 2.0 and both tau -> 0^- / 0^+ branches.
+            return 2.0f32 * diff_sq.sqrt();
         }
 
         if self.tau < 0.0 {
-            // Hyperbolic branch
+            // Hyperbolic branch: cancellation-free 2 * asinh(sqrt(|tau| * ||x-y||^2 / denom)) / sqrt(|tau|).
             let abs_tau = -self.tau;
-            let inv_sqrt_tau = 1.0f32 / abs_tau.sqrt();
+            let sqrt_tau = abs_tau.sqrt();
+            let inv_sqrt_tau = 1.0f32 / sqrt_tau;
 
             let u_factor = (1.0f32 - abs_tau * x_sq).max(1e-7);
             let v_factor = (1.0f32 - abs_tau * y_sq).max(1e-7);
             let denom = u_factor * v_factor;
 
-            let delta = 1.0f32 + (2.0f32 * abs_tau * diff_sq) / denom;
-            let delta_clamped = delta.max(1.0f32);
-            // arcosh(z) = ln(z + sqrt(z^2 - 1))
-            let arcosh = (delta_clamped + (delta_clamped * delta_clamped - 1.0f32).sqrt()).ln();
-            inv_sqrt_tau * arcosh
+            let arg = (sqrt_tau * diff_sq.sqrt()) / denom.sqrt();
+            2.0f32 * inv_sqrt_tau * arg.asinh()
         } else {
-            // Elliptic / Spherical branch
+            // Elliptic / Spherical branch: cancellation-free 2 * asin(sqrt(tau * ||x-y||^2 / denom)) / sqrt(tau).
             let tau = self.tau;
-            let inv_sqrt_tau = 1.0f32 / tau.sqrt();
+            let sqrt_tau = tau.sqrt();
+            let inv_sqrt_tau = 1.0f32 / sqrt_tau;
 
             let u_factor = 1.0f32 + tau * x_sq;
             let v_factor = 1.0f32 + tau * y_sq;
             let denom = (u_factor * v_factor).max(1e-7);
 
-            let arg = 1.0f32 - (2.0f32 * tau * diff_sq) / denom;
-            let arg_clamped = arg.clamp(-1.0f32, 1.0f32);
-            inv_sqrt_tau * arg_clamped.acos()
+            let arg = ((sqrt_tau * diff_sq.sqrt()) / denom.sqrt()).min(1.0f32);
+            2.0f32 * inv_sqrt_tau * arg.asin()
         }
     }
 

@@ -151,7 +151,7 @@ static __device__ void run_rmsnorm_0(uint tid_0, PushConstants_0 * pc_0, Structu
         uint _S21 = __ballot_sync(s_0, true);
 
 #line 28
-        i_0 = i_0 + 128U;
+        i_0 = i_0 + 256U;
 
 #line 28
         thread_sum_0 = thread_sum_1;
@@ -188,7 +188,7 @@ static __device__ void run_rmsnorm_0(uint tid_0, PushConstants_0 * pc_0, Structu
 
     if(tid_0 == 0U)
     {
-        uint _S25 = (128U + lane_count_0 - 1U) / lane_count_0;
+        uint _S25 = (256U + lane_count_0 - 1U) / lane_count_0;
 
 #line 43
         s_0 = 0U;
@@ -265,7 +265,7 @@ static __device__ void run_rmsnorm_0(uint tid_0, PushConstants_0 * pc_0, Structu
         *_S27 = _S29 * _S30;
 
 #line 53
-        i_0 = i_0 + 128U;
+        i_0 = i_0 + 256U;
 
 #line 53
     }

@@ -84,9 +84,9 @@ fn test_cga_point_pair_and_circle() {
     assert_eq!(pair.distance(), 10.0);
     assert_eq!(pair.midpoint(), [3.0, 4.0, 0.0]);
 
-    // Circle from Sphere (radius 5 at origin) and Plane z = 3 (normal (0,0,1), d = -3)
+    // Circle from Sphere (radius 5 at origin) and Plane z = 3 (normal (0,0,1), d = 3 -> n.x - d = 0)
     let sphere = CgaSphere::sphere(0.0, 0.0, 0.0, 5.0);
-    let plane = CgaPlane::plane(0.0, 0.0, 1.0, -3.0);
+    let plane = CgaPlane::plane(0.0, 0.0, 1.0, 3.0);
 
     let circle = CgaCircle::from_sphere_plane_intersection(&sphere, &plane)
         .expect("Intersection circle must exist");

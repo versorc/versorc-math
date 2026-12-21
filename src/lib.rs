@@ -42,7 +42,7 @@ pub use lattice::{
 };
 pub use multivector::{Cl2, Cl3, ClCGA3D, ClHamilton, ClMinkowski, ClPGA3D, Multivector};
 pub use pga::*;
-pub use poincare::{CayleyKleinSpace, PoincarePoint};
+pub use poincare::{CayleyKleinSpace, PoincarePoint, PoincarePoint64};
 pub use quantization::*;
 pub use reduction::CartanDieudonneDecomposer;
 pub use rotor_basis::*;

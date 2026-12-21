@@ -822,7 +822,7 @@ fn audit_cuda_nvrtc_and_smart_soak(
             let pc_rn = RmsNormPushConstants::new(fx.rmsnorm_x.len() as u32, 1e-5, 0);
             let rn_dims = CudaLaunchDims {
                 grid_dim: (1, 1, 1),
-                block_dim: (128, 1, 1),
+                block_dim: (256, 1, 1),
                 shared_mem_bytes: 0,
             };
             rt.launch_with(&f_rn, rn_dims, false, |a| {

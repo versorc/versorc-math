@@ -39,8 +39,8 @@ jobs:
           import os, re, sys
           emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
           spanish_re = re.compile(r"[áéíóúÁÉÍÓÚñÑ¿¡]")
-          emoji_targets = ["src", "tests", "python", "examples", "shaders", ".github", "README.md", "Cargo.toml", "pyproject.toml"]
-          accent_targets = ["src", "tests", "python", "examples", "shaders", "README.md"]
+          emoji_targets = ["src", "tests", "python", "examples", "shaders", ".github", "README.md", "README_CRATES.md", "README_PYPI.md", "Cargo.toml", "pyproject.toml"]
+          accent_targets = ["src", "tests", "python", "examples", "shaders", "README.md", "README_CRATES.md", "README_PYPI.md"]
           errors = []
 
           def iter_files(roots):

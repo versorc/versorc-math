@@ -674,6 +674,7 @@ pub mod vulkan {
     const WORKGROUP_SIZE_1D: u32 = 64;
     const MAX_STAGING_POOL_BUFFERS: usize = 16;
     const MAX_KERNEL_BINDINGS: u32 = 3;
+    const MAX_PERSISTENT_BATCH_OPS: u32 = 64;
 
     /// Discovered Vulkan Compute Device.
     #[derive(Debug, Clone)]
@@ -685,7 +686,7 @@ pub mod vulkan {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    enum ComputeKernel {
+    pub enum ComputeKernel {
         PgaTransform,
         VecAdd,
         Cl3Batch,
@@ -952,6 +953,16 @@ pub mod vulkan {
         capacity: vk::DeviceSize,
     }
 
+    /// Handle to a persistent Vulkan VRAM buffer (`DEVICE_LOCAL` on discrete GPUs,
+    /// coherent zero-copy memory on UMA/APUs). Release via `GpuComputeContext::destroy_persistent_f32`.
+    pub struct VulkanRawBuffer {
+        pub buffer: vk::Buffer,
+        pub memory: vk::DeviceMemory,
+        pub len: usize,
+        pub byte_size: vk::DeviceSize,
+        pub is_device_local: bool,
+    }
+
     /// Reusable Vulkan buffer pool supporting both host-visible staging (`device_local = false`)
     /// and pure VRAM (`DEVICE_LOCAL`, `device_local = true`) for discrete GPUs.
     struct StagingBufferPool {
@@ -1068,6 +1079,7 @@ pub mod vulkan {
         cmd_buf: vk::CommandBuffer,
         desc_pool: vk::DescriptorPool,
         fence: vk::Fence,
+        pending_ops: u32,
     }
 
     impl GpuRuntimeState {
@@ -1111,12 +1123,12 @@ pub mod vulkan {
 
             let pool_size = vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(MAX_KERNEL_BINDINGS);
+                .descriptor_count(MAX_KERNEL_BINDINGS * MAX_PERSISTENT_BATCH_OPS);
             let pool_sizes = [pool_size];
             let desc_pool = match unsafe {
                 device.create_descriptor_pool(
                     &vk::DescriptorPoolCreateInfo::default()
-                        .max_sets(1)
+                        .max_sets(MAX_PERSISTENT_BATCH_OPS)
                         .pool_sizes(&pool_sizes),
                     None,
                 )
@@ -1153,6 +1165,7 @@ pub mod vulkan {
                 cmd_buf,
                 desc_pool,
                 fence,
+                pending_ops: 0,
             })
         }
 
@@ -1569,6 +1582,7 @@ pub mod vulkan {
                 .lock()
                 .map_err(|_| "GPU runtime mutex poisoned".to_string())?;
             let rt = &mut *rt_guard;
+            self.flush_persistent_locked(rt)?;
 
             let pipe = if let Some(&existing) = rt.pipelines.get(&kernel) {
                 existing
@@ -1812,6 +1826,545 @@ pub mod vulkan {
             }
 
             Ok(())
+        }
+
+        /// Allocate a zero-initialized persistent Vulkan buffer (`DEVICE_LOCAL` on discrete GPUs,
+        /// coherent host-visible memory on UMA/APUs) for repeated chained dispatches.
+        pub fn alloc_persistent_f32(&self, len: usize) -> Result<VulkanRawBuffer, String> {
+            let alloc_len = len.max(1);
+            let byte_size = checked_buffer_size::<f32>(alloc_len)?;
+            let usage = vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST;
+            let (buffer, memory, is_device_local) = if self.is_discrete {
+                match self.create_buffer(byte_size, usage, vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+                    Ok((b, m)) => (b, m, true),
+                    Err(_) => {
+                        let (b, m) = self.create_buffer(
+                            byte_size,
+                            usage,
+                            vk::MemoryPropertyFlags::HOST_VISIBLE
+                                | vk::MemoryPropertyFlags::HOST_COHERENT,
+                        )?;
+                        (b, m, false)
+                    }
+                }
+            } else {
+                let (b, m) = self
+                    .create_buffer(
+                        byte_size,
+                        usage,
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT
+                            | vk::MemoryPropertyFlags::HOST_CACHED,
+                    )
+                    .or_else(|_| {
+                        self.create_buffer(
+                            byte_size,
+                            usage,
+                            vk::MemoryPropertyFlags::HOST_VISIBLE
+                                | vk::MemoryPropertyFlags::HOST_COHERENT,
+                        )
+                    })?;
+                (b, m, false)
+            };
+
+            let raw = VulkanRawBuffer {
+                buffer,
+                memory,
+                len,
+                byte_size,
+                is_device_local,
+            };
+
+            // Deterministic zero-initialization matching SmartCudaBuffer::alloc_zeros and host Vec.
+            if is_device_local {
+                let mut rt_guard = self
+                    .runtime
+                    .lock()
+                    .map_err(|_| "GPU runtime mutex poisoned".to_string())?;
+                let rt = &mut *rt_guard;
+                let init_res = (|| -> Result<(), String> {
+                    self.flush_persistent_locked(rt)?;
+                    unsafe {
+                        self.device
+                            .reset_command_pool(rt.cmd_pool, vk::CommandPoolResetFlags::empty())
+                            .map_err(|e| format!("vkResetCommandPool failed: {}", e))?;
+                        self.device
+                            .begin_command_buffer(
+                                rt.cmd_buf,
+                                &vk::CommandBufferBeginInfo::default()
+                                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                            )
+                            .map_err(|e| format!("vkBeginCommandBuffer failed: {}", e))?;
+                        self.device
+                            .cmd_fill_buffer(rt.cmd_buf, raw.buffer, 0, byte_size, 0);
+                        let barrier = vk::MemoryBarrier::default()
+                            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                            .dst_access_mask(
+                                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                            );
+                        self.device.cmd_pipeline_barrier(
+                            rt.cmd_buf,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::DependencyFlags::empty(),
+                            &[barrier],
+                            &[],
+                            &[],
+                        );
+                        self.device
+                            .end_command_buffer(rt.cmd_buf)
+                            .map_err(|e| format!("vkEndCommandBuffer failed: {}", e))?;
+                        self.device
+                            .reset_fences(&[rt.fence])
+                            .map_err(|e| format!("vkResetFences failed: {}", e))?;
+                        let cmd_bufs = [rt.cmd_buf];
+                        let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_bufs);
+                        self.device
+                            .queue_submit(self.compute_queue, &[submit_info], rt.fence)
+                            .map_err(|e| format!("vkQueueSubmit failed: {}", e))?;
+                        self.device
+                            .wait_for_fences(&[rt.fence], true, u64::MAX)
+                            .map_err(|e| {
+                                let _ = self.device.device_wait_idle();
+                                format!("vkWaitForFences failed: {}", e)
+                            })
+                    }
+                })();
+                if let Err(e) = init_res {
+                    drop(rt_guard);
+                    let mut owned = raw;
+                    self.destroy_persistent_f32(&mut owned);
+                    return Err(e);
+                }
+            } else {
+                unsafe {
+                    let ptr = self
+                        .device
+                        .map_memory(raw.memory, 0, byte_size, vk::MemoryMapFlags::empty())
+                        .map_err(|e| format!("vkMapMemory zero-init failed: {}", e))?
+                        as *mut u8;
+                    std::ptr::write_bytes(ptr, 0, byte_size as usize);
+                    self.device.unmap_memory(raw.memory);
+                }
+            }
+
+            Ok(raw)
+        }
+
+        /// Upload host `f32` data into a persistent Vulkan buffer.
+        pub fn upload_persistent_f32(
+            &self,
+            buf: &VulkanRawBuffer,
+            data: &[f32],
+        ) -> Result<(), String> {
+            if data.len() > buf.len {
+                return Err(format!(
+                    "Vulkan persistent upload length {} exceeds buffer length {}",
+                    data.len(),
+                    buf.len
+                ));
+            }
+            if data.is_empty() {
+                return Ok(());
+            }
+            let copy_bytes = checked_buffer_size::<f32>(data.len())?;
+            let src_bytes: &[u8] = bytemuck::cast_slice(data);
+            if !buf.is_device_local {
+                self.flush_persistent()?;
+                unsafe {
+                    let ptr = self
+                        .device
+                        .map_memory(buf.memory, 0, copy_bytes, vk::MemoryMapFlags::empty())
+                        .map_err(|e| format!("vkMapMemory upload failed: {}", e))?
+                        as *mut u8;
+                    std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), ptr, src_bytes.len());
+                    self.device.unmap_memory(buf.memory);
+                }
+                return Ok(());
+            }
+
+            let mut rt_guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "GPU runtime mutex poisoned".to_string())?;
+            let rt = &mut *rt_guard;
+            self.flush_persistent_locked(rt)?;
+            let mut staging = StagingLeaseGuard {
+                pool: &mut rt.staging_pool,
+                leased: Vec::with_capacity(1),
+            };
+            staging.leased.push(staging.pool.acquire(self, copy_bytes)?);
+            let st_buf = &staging.leased[0];
+            unsafe {
+                let ptr = self
+                    .device
+                    .map_memory(st_buf.memory, 0, copy_bytes, vk::MemoryMapFlags::empty())
+                    .map_err(|e| format!("vkMapMemory staging upload failed: {}", e))?
+                    as *mut u8;
+                std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), ptr, src_bytes.len());
+                self.device.unmap_memory(st_buf.memory);
+
+                self.device
+                    .reset_command_pool(rt.cmd_pool, vk::CommandPoolResetFlags::empty())
+                    .map_err(|e| format!("vkResetCommandPool failed: {}", e))?;
+                self.device
+                    .begin_command_buffer(
+                        rt.cmd_buf,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )
+                    .map_err(|e| format!("vkBeginCommandBuffer failed: {}", e))?;
+                let h2d = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                self.device.cmd_pipeline_barrier(
+                    rt.cmd_buf,
+                    vk::PipelineStageFlags::HOST,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[h2d],
+                    &[],
+                    &[],
+                );
+                let region = vk::BufferCopy::default().size(copy_bytes);
+                self.device
+                    .cmd_copy_buffer(rt.cmd_buf, st_buf.buffer, buf.buffer, &[region]);
+                let post = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+                self.device.cmd_pipeline_barrier(
+                    rt.cmd_buf,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[post],
+                    &[],
+                    &[],
+                );
+                self.device
+                    .end_command_buffer(rt.cmd_buf)
+                    .map_err(|e| format!("vkEndCommandBuffer failed: {}", e))?;
+                self.device
+                    .reset_fences(&[rt.fence])
+                    .map_err(|e| format!("vkResetFences failed: {}", e))?;
+                let cmd_bufs = [rt.cmd_buf];
+                let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_bufs);
+                self.device
+                    .queue_submit(self.compute_queue, &[submit_info], rt.fence)
+                    .map_err(|e| format!("vkQueueSubmit failed: {}", e))?;
+                self.device
+                    .wait_for_fences(&[rt.fence], true, u64::MAX)
+                    .map_err(|e| {
+                        let _ = self.device.device_wait_idle();
+                        format!("vkWaitForFences failed: {}", e)
+                    })
+            }
+        }
+
+        /// Download data from a persistent Vulkan buffer into host `out`.
+        pub fn download_persistent_f32(
+            &self,
+            buf: &VulkanRawBuffer,
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            if out.len() > buf.len {
+                return Err(format!(
+                    "Vulkan persistent download length {} exceeds buffer length {}",
+                    out.len(),
+                    buf.len
+                ));
+            }
+            if out.is_empty() {
+                return Ok(());
+            }
+            let copy_bytes = checked_buffer_size::<f32>(out.len())?;
+            let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(out);
+            if !buf.is_device_local {
+                self.flush_persistent()?;
+                unsafe {
+                    let ptr = self
+                        .device
+                        .map_memory(buf.memory, 0, copy_bytes, vk::MemoryMapFlags::empty())
+                        .map_err(|e| format!("vkMapMemory download failed: {}", e))?
+                        as *const u8;
+                    std::ptr::copy_nonoverlapping(ptr, dst_bytes.as_mut_ptr(), dst_bytes.len());
+                    self.device.unmap_memory(buf.memory);
+                }
+                return Ok(());
+            }
+
+            let mut rt_guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "GPU runtime mutex poisoned".to_string())?;
+            let rt = &mut *rt_guard;
+            self.flush_persistent_locked(rt)?;
+            let mut staging = StagingLeaseGuard {
+                pool: &mut rt.staging_pool,
+                leased: Vec::with_capacity(1),
+            };
+            staging.leased.push(staging.pool.acquire(self, copy_bytes)?);
+            let st_buf = &staging.leased[0];
+            unsafe {
+                self.device
+                    .reset_command_pool(rt.cmd_pool, vk::CommandPoolResetFlags::empty())
+                    .map_err(|e| format!("vkResetCommandPool failed: {}", e))?;
+                self.device
+                    .begin_command_buffer(
+                        rt.cmd_buf,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )
+                    .map_err(|e| format!("vkBeginCommandBuffer failed: {}", e))?;
+                let pre = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                self.device.cmd_pipeline_barrier(
+                    rt.cmd_buf,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[pre],
+                    &[],
+                    &[],
+                );
+                let region = vk::BufferCopy::default().size(copy_bytes);
+                self.device
+                    .cmd_copy_buffer(rt.cmd_buf, buf.buffer, st_buf.buffer, &[region]);
+                let d2h = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ);
+                self.device.cmd_pipeline_barrier(
+                    rt.cmd_buf,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[d2h],
+                    &[],
+                    &[],
+                );
+                self.device
+                    .end_command_buffer(rt.cmd_buf)
+                    .map_err(|e| format!("vkEndCommandBuffer failed: {}", e))?;
+                self.device
+                    .reset_fences(&[rt.fence])
+                    .map_err(|e| format!("vkResetFences failed: {}", e))?;
+                let cmd_bufs = [rt.cmd_buf];
+                let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_bufs);
+                self.device
+                    .queue_submit(self.compute_queue, &[submit_info], rt.fence)
+                    .map_err(|e| format!("vkQueueSubmit failed: {}", e))?;
+                self.device
+                    .wait_for_fences(&[rt.fence], true, u64::MAX)
+                    .map_err(|e| {
+                        let _ = self.device.device_wait_idle();
+                        format!("vkWaitForFences failed: {}", e)
+                    })?;
+
+                let ptr = self
+                    .device
+                    .map_memory(st_buf.memory, 0, copy_bytes, vk::MemoryMapFlags::empty())
+                    .map_err(|e| format!("vkMapMemory staging download failed: {}", e))?
+                    as *const u8;
+                std::ptr::copy_nonoverlapping(ptr, dst_bytes.as_mut_ptr(), dst_bytes.len());
+                self.device.unmap_memory(st_buf.memory);
+            }
+            Ok(())
+        }
+
+        fn flush_persistent_locked(&self, rt: &mut GpuRuntimeState) -> Result<(), String> {
+            if rt.pending_ops == 0 {
+                return Ok(());
+            }
+            rt.pending_ops = 0;
+            unsafe {
+                self.device
+                    .end_command_buffer(rt.cmd_buf)
+                    .map_err(|e| format!("vkEndCommandBuffer failed: {}", e))?;
+                self.device
+                    .reset_fences(&[rt.fence])
+                    .map_err(|e| format!("vkResetFences failed: {}", e))?;
+                let cmd_bufs = [rt.cmd_buf];
+                let submit_info = vk::SubmitInfo::default().command_buffers(&cmd_bufs);
+                self.device
+                    .queue_submit(self.compute_queue, &[submit_info], rt.fence)
+                    .map_err(|e| format!("vkQueueSubmit failed: {}", e))?;
+                self.device
+                    .wait_for_fences(&[rt.fence], true, u64::MAX)
+                    .map_err(|e| {
+                        let _ = self.device.device_wait_idle();
+                        format!("vkWaitForFences failed: {}", e)
+                    })
+            }
+        }
+
+        /// Submit and wait on any deferred persistent compute dispatches recorded with `synchronize = false`.
+        pub fn flush_persistent(&self) -> Result<(), String> {
+            let mut rt_guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "GPU runtime mutex poisoned".to_string())?;
+            self.flush_persistent_locked(&mut rt_guard)
+        }
+
+        /// Destroy a persistent Vulkan buffer (flushes pending dispatches first; idempotent).
+        pub fn destroy_persistent_f32(&self, buf: &mut VulkanRawBuffer) {
+            if buf.buffer != vk::Buffer::null() || buf.memory != vk::DeviceMemory::null() {
+                let _ = self.flush_persistent();
+            }
+            unsafe {
+                if buf.buffer != vk::Buffer::null() {
+                    self.device.destroy_buffer(buf.buffer, None);
+                    buf.buffer = vk::Buffer::null();
+                }
+                if buf.memory != vk::DeviceMemory::null() {
+                    self.device.free_memory(buf.memory, None);
+                    buf.memory = vk::DeviceMemory::null();
+                }
+            }
+        }
+
+        /// Dispatch a compute kernel directly over persistent Vulkan buffers with zero staging/DMA copies.
+        /// Uses stack-allocated descriptor updates and batches consecutive `synchronize = false` calls
+        /// into a single command buffer submitted on `synchronize = true`, `flush_persistent()`, or `download`.
+        pub fn execute_kernel_persistent(
+            &self,
+            kernel: ComputeKernel,
+            bufs: &[&VulkanRawBuffer],
+            push_constants: &[u8],
+            workgroups: [u32; 3],
+            synchronize: bool,
+        ) -> Result<(), String> {
+            let spec = kernel.spec();
+            if bufs.len() != spec.binding_count as usize
+                || bufs.len() > MAX_KERNEL_BINDINGS as usize
+            {
+                return Err(format!(
+                    "Kernel {:?} expects {} persistent bindings, got {}",
+                    kernel,
+                    spec.binding_count,
+                    bufs.len()
+                ));
+            }
+            if push_constants.len() != spec.push_constant_size as usize {
+                return Err(format!(
+                    "Kernel {:?} expects {} push-constant bytes, got {}",
+                    kernel,
+                    spec.push_constant_size,
+                    push_constants.len()
+                ));
+            }
+
+            let mut rt_guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "GPU runtime mutex poisoned".to_string())?;
+            let rt = &mut *rt_guard;
+
+            if rt.pending_ops >= MAX_PERSISTENT_BATCH_OPS {
+                self.flush_persistent_locked(rt)?;
+            }
+
+            let pipe = if let Some(&existing) = rt.pipelines.get(&kernel) {
+                existing
+            } else {
+                let created = VulkanComputePipeline::build(self, rt.pipeline_cache, &spec)?;
+                rt.pipelines.insert(kernel, created);
+                created
+            };
+
+            unsafe {
+                if rt.pending_ops == 0 {
+                    self.device
+                        .reset_descriptor_pool(rt.desc_pool, vk::DescriptorPoolResetFlags::empty())
+                        .map_err(|e| format!("vkResetDescriptorPool failed: {}", e))?;
+                    self.device
+                        .reset_command_pool(rt.cmd_pool, vk::CommandPoolResetFlags::empty())
+                        .map_err(|e| format!("vkResetCommandPool failed: {}", e))?;
+                    self.device
+                        .begin_command_buffer(
+                            rt.cmd_buf,
+                            &vk::CommandBufferBeginInfo::default()
+                                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                        )
+                        .map_err(|e| format!("vkBeginCommandBuffer failed: {}", e))?;
+                }
+
+                let set_layouts = [pipe.desc_layout];
+                let desc_alloc_info = vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(rt.desc_pool)
+                    .set_layouts(&set_layouts);
+                let desc_set = self
+                    .device
+                    .allocate_descriptor_sets(&desc_alloc_info)
+                    .map_err(|e| format!("vkAllocateDescriptorSets failed: {}", e))?[0];
+
+                let n = bufs.len();
+                let mut buf_infos =
+                    [vk::DescriptorBufferInfo::default(); MAX_KERNEL_BINDINGS as usize];
+                for (i, b) in bufs.iter().enumerate() {
+                    buf_infos[i] = vk::DescriptorBufferInfo::default()
+                        .buffer(b.buffer)
+                        .offset(0)
+                        .range(b.byte_size);
+                }
+                let mut writes = [vk::WriteDescriptorSet::default(); MAX_KERNEL_BINDINGS as usize];
+                for (binding, info) in buf_infos.iter().take(n).enumerate() {
+                    writes[binding] = vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(binding as u32)
+                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .buffer_info(std::slice::from_ref(info));
+                }
+                self.device.update_descriptor_sets(&writes[..n], &[]);
+
+                let pre_barrier = vk::MemoryBarrier::default()
+                    .src_access_mask(
+                        vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    )
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+                self.device.cmd_pipeline_barrier(
+                    rt.cmd_buf,
+                    vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[pre_barrier],
+                    &[],
+                    &[],
+                );
+
+                self.device.cmd_bind_pipeline(
+                    rt.cmd_buf,
+                    vk::PipelineBindPoint::COMPUTE,
+                    pipe.pipeline,
+                );
+                self.device.cmd_bind_descriptor_sets(
+                    rt.cmd_buf,
+                    vk::PipelineBindPoint::COMPUTE,
+                    pipe.pipeline_layout,
+                    0,
+                    &[desc_set],
+                    &[],
+                );
+                self.device.cmd_push_constants(
+                    rt.cmd_buf,
+                    pipe.pipeline_layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    push_constants,
+                );
+                self.device
+                    .cmd_dispatch(rt.cmd_buf, workgroups[0], workgroups[1], workgroups[2]);
+                rt.pending_ops += 1;
+            }
+
+            if synchronize {
+                self.flush_persistent_locked(rt)
+            } else {
+                Ok(())
+            }
         }
 
         /// Dispatches 3D PGA motor rigid transformations over homogeneous `[N, 4]` points into `out_xyzw` without allocations.
@@ -2451,6 +3004,7 @@ pub mod vulkan {
             unsafe {
                 let _ = self.device.device_wait_idle();
                 let rt = self.runtime.get_mut().unwrap_or_else(|e| e.into_inner());
+                rt.pending_ops = 0;
                 rt.destroy(&self.device);
                 self.device.destroy_device(None);
                 self.instance.destroy_instance(None);

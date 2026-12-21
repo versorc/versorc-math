@@ -132,11 +132,9 @@ impl PoincarePoint {
         }
         let u_sq = u_sq_raw.min(MAX_NORM_SQ);
         let v_sq = v_sq_raw.min(MAX_NORM_SQ);
-        let denom = (1.0f32 - u_sq) * (1.0f32 - v_sq);
-        let arg = 1.0f32 + 2.0f32 * diff_sq / denom.max(1e-12);
-        // arcosh(z) = ln(z + sqrt(z^2 - 1))
-        let z = arg.max(1.0f32);
-        (z + (z * z - 1.0f32).sqrt()).ln()
+        let denom = ((1.0f32 - u_sq) * (1.0f32 - v_sq)).max(1e-12);
+        // Cancellation-free exact identity: arcosh(1 + 2*d^2/denom) = 2 * asinh(d / sqrt(denom)).
+        2.0f32 * (diff_sq / denom).sqrt().asinh()
     }
 
     /// Zero-allocation Möbius gyrovector addition `u (+) v` for 2D Poincaré disk points.
@@ -488,5 +486,220 @@ impl PoincarePoint {
             2.0f32 * artanh / norm
         };
         self.coords.iter().map(|&x| x * scale).collect()
+    }
+}
+
+/// High-precision boundary clamp for `PoincarePoint64` (keeps `1 - ||x||^2 >= 2e-14` in `f64`).
+pub const EPSILON_BOUNDARY_F64: f64 = 1e-14;
+pub const MAX_NORM_SQ_F64: f64 = (1.0 - EPSILON_BOUNDARY_F64) * (1.0 - EPSILON_BOUNDARY_F64);
+
+/// Double-precision point in the conformal Poincaré ball `B^d` (curvature `c = -1`).
+/// Supports near-boundary regimes (`||x|| = 1 - 10^-k` up to `k = 13`) beyond `f32` precision.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PoincarePoint64 {
+    pub coords: Vec<f64>,
+}
+
+impl AsRef<[f64]> for PoincarePoint64 {
+    #[inline(always)]
+    fn as_ref(&self) -> &[f64] {
+        &self.coords
+    }
+}
+
+impl PoincarePoint64 {
+    /// Creates a new `f64` Poincaré point, projecting inside `||x|| <= 1 - EPSILON_BOUNDARY_F64`.
+    pub fn new(coords: Vec<f64>) -> Self {
+        let mut pt = Self { coords };
+        pt.project_to_ball();
+        pt
+    }
+
+    pub fn origin(dim: usize) -> Self {
+        Self {
+            coords: vec![0.0f64; dim],
+        }
+    }
+
+    #[inline(always)]
+    pub fn dim(&self) -> usize {
+        self.coords.len()
+    }
+
+    #[inline]
+    pub fn norm_sq(&self) -> f64 {
+        self.coords.iter().map(|&x| x * x).sum()
+    }
+
+    #[inline(always)]
+    pub fn norm(&self) -> f64 {
+        self.norm_sq().sqrt()
+    }
+
+    /// Projects inside `||x|| <= 1 - EPSILON_BOUNDARY_F64`, sanitizing `NaN` to `0.0` and `±Inf`.
+    pub fn project_to_ball(&mut self) {
+        for x in &mut self.coords {
+            if x.is_nan() {
+                *x = 0.0;
+            }
+        }
+        let n_sq = self.norm_sq();
+        if n_sq.is_infinite() {
+            let has_inf = self.coords.iter().any(|x| x.is_infinite());
+            if has_inf {
+                for x in &mut self.coords {
+                    *x = if x.is_infinite() { x.signum() } else { 0.0 };
+                }
+            } else {
+                let max_abs = self.coords.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+                if max_abs > 0.0 {
+                    for x in &mut self.coords {
+                        *x /= max_abs;
+                    }
+                }
+            }
+            let scale = (1.0 - EPSILON_BOUNDARY_F64) / self.norm().max(1e-15);
+            for x in &mut self.coords {
+                *x *= scale;
+            }
+            return;
+        }
+        if n_sq >= MAX_NORM_SQ_F64 {
+            let scale = (1.0 - EPSILON_BOUNDARY_F64) / n_sq.sqrt().max(1e-15);
+            for x in &mut self.coords {
+                *x *= scale;
+            }
+        }
+    }
+
+    /// Conformal factor `lambda_x = 2 / (1 - ||x||^2)`.
+    #[inline]
+    pub fn lambda(&self) -> f64 {
+        let n_sq = self.norm_sq().min(MAX_NORM_SQ_F64);
+        2.0 / (1.0 - n_sq)
+    }
+
+    /// Cancellation-free double-precision geodesic distance via `2 * asinh(||u - v|| / sqrt((1-||u||^2)(1-||v||^2)))`.
+    pub fn geodesic_distance(&self, other: &Self) -> f64 {
+        assert_eq!(
+            self.dim(),
+            other.dim(),
+            "Dimension mismatch in hyperbolic distance (f64)"
+        );
+        let diff_sq: f64 = self
+            .coords
+            .iter()
+            .zip(&other.coords)
+            .map(|(&u, &v)| {
+                let d = u - v;
+                d * d
+            })
+            .sum();
+        let u_sq_raw = self.norm_sq();
+        let v_sq_raw = other.norm_sq();
+        if !diff_sq.is_finite() || !u_sq_raw.is_finite() || !v_sq_raw.is_finite() {
+            return f64::INFINITY;
+        }
+        let u_norm_raw = u_sq_raw.sqrt();
+        let v_norm_raw = v_sq_raw.sqrt();
+        let u_norm = u_norm_raw.min(1.0 - EPSILON_BOUNDARY_F64);
+        let v_norm = v_norm_raw.min(1.0 - EPSILON_BOUNDARY_F64);
+        // Factored form (1 - ||u||)(1 + ||u||) avoids squaring cancellation near ||u|| -> 1.
+        let one_minus_u_sq = (1.0 - u_norm) * (1.0 + u_norm);
+        let one_minus_v_sq = (1.0 - v_norm) * (1.0 + v_norm);
+        let denom = (one_minus_u_sq * one_minus_v_sq).max(1e-30);
+        2.0 * (diff_sq / denom).sqrt().asinh()
+    }
+
+    /// Double-precision Möbius gyrovector addition `u (+) v` clamped inside `||x|| <= 1 - EPSILON_BOUNDARY_F64`.
+    pub fn mobius_add(&self, other: &Self) -> Self {
+        assert_eq!(
+            self.dim(),
+            other.dim(),
+            "Dimension mismatch in Mobius addition (f64)"
+        );
+        let mut u_sq = 0.0f64;
+        let mut v_sq = 0.0f64;
+        let mut uv_dot = 0.0f64;
+        for (&u, &v) in self.coords.iter().zip(&other.coords) {
+            u_sq += u * u;
+            v_sq += v * v;
+            uv_dot += u * v;
+        }
+        u_sq = u_sq.min(MAX_NORM_SQ_F64);
+        v_sq = v_sq.min(MAX_NORM_SQ_F64);
+
+        let num_u = 1.0 + 2.0 * uv_dot + v_sq;
+        let num_v = 1.0 - u_sq;
+        let denom = 1.0 + 2.0 * uv_dot + u_sq * v_sq;
+        let inv_denom = 1.0 / denom.max(1e-15);
+
+        let coords: Vec<f64> = self
+            .coords
+            .iter()
+            .zip(&other.coords)
+            .map(|(&u, &v)| (num_u * u + num_v * v) * inv_denom)
+            .collect();
+        Self::new(coords)
+    }
+
+    #[inline]
+    pub fn to_klein(&self) -> Vec<f64> {
+        let u_sq = self.norm_sq().min(MAX_NORM_SQ_F64);
+        let factor = 2.0 / (1.0 + u_sq);
+        self.coords.iter().map(|&x| x * factor).collect()
+    }
+
+    #[inline]
+    pub fn from_klein(k: &[f64]) -> Self {
+        let k_sq: f64 = k.iter().map(|&x| x * x).sum();
+        let k_sq_clamped = k_sq.min(MAX_NORM_SQ_F64);
+        let denom = 1.0 + (1.0 - k_sq_clamped).sqrt();
+        let inv_denom = 1.0 / denom.max(1e-15);
+        Self::new(k.iter().map(|&x| x * inv_denom).collect())
+    }
+
+    pub fn einstein_midpoint(points: &[Self], weights: &[f64]) -> Self {
+        assert_eq!(
+            points.len(),
+            weights.len(),
+            "Points and weights count mismatch (f64)"
+        );
+        if points.is_empty() {
+            return Self::new(vec![]);
+        }
+        let dim = points[0].dim();
+        for pt in &points[1..] {
+            assert_eq!(
+                pt.dim(),
+                dim,
+                "All PoincarePoint64 inputs to einstein_midpoint must share the same dimension"
+            );
+        }
+        if points.len() == 1 {
+            return points[0].clone();
+        }
+        let mut sum_k = vec![0.0f64; dim];
+        let mut sum_gamma = 0.0f64;
+        for (pt, &w) in points.iter().zip(weights) {
+            if w <= 0.0 {
+                continue;
+            }
+            let k = pt.to_klein();
+            let k_sq: f64 = k.iter().map(|&x| x * x).sum();
+            let gamma = 1.0 / (1.0 - k_sq.min(MAX_NORM_SQ_F64)).sqrt().max(1e-15);
+            let eff_w = w * gamma;
+            for i in 0..dim {
+                sum_k[i] += eff_w * k[i];
+            }
+            sum_gamma += eff_w;
+        }
+        if sum_gamma <= 1e-15 {
+            return points[0].clone();
+        }
+        let inv_sum = 1.0 / sum_gamma;
+        let mean_k: Vec<f64> = sum_k.into_iter().map(|s| s * inv_sum).collect();
+        Self::from_klein(&mean_k)
     }
 }

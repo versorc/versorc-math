@@ -164,7 +164,7 @@ $L__BB0_30:
 	ld.global.nc.f32 	%f43, [%rd14];
 	fma.rn.f32 	%f2, %f43, %f43, %f2;
 	vote.sync.ballot.b32 	%r93, %p36, %r93;
-	add.s32 	%r92, %r92, 128;
+	add.s32 	%r92, %r92, 256;
 
 $L__BB0_2:
 	setp.lt.u32 	%p7, %r92, %r39;
@@ -279,11 +279,11 @@ $L__BB0_17:
 	setp.ne.s32 	%p28, %r104, 0;
 	@%p28 bra 	$L__BB0_26;
 
-	setp.gt.u32 	%p29, %r16, -128;
+	setp.gt.u32 	%p29, %r16, -256;
 	mov.f32 	%f52, 0f00000000;
 	@%p29 bra 	$L__BB0_25;
 
-	add.s32 	%r84, %r16, 127;
+	add.s32 	%r84, %r16, 255;
 	div.u32 	%r85, %r84, %r16;
 	max.u32 	%r17, %r85, 1;
 	add.s32 	%r86, %r17, -1;
@@ -357,8 +357,8 @@ $L__BB0_28:
 	ld.global.nc.f32 	%f41, [%rd12];
 	mul.f32 	%f42, %f40, %f41;
 	st.global.f32 	[%rd9], %f42;
-	add.s32 	%r103, %r103, 128;
-	add.s32 	%r104, %r104, 128;
+	add.s32 	%r103, %r103, 256;
+	add.s32 	%r104, %r104, 256;
 	setp.lt.u32 	%p35, %r104, %r39;
 	@%p35 bra 	$L__BB0_28;
 

@@ -434,8 +434,8 @@ impl CgaCircle {
         let inv_n = 1.0 / n_len;
         let n_unit = [n[0] * inv_n, n[1] * inv_n, n[2] * inv_n];
 
-        // Signed distance from sphere center to plane
-        let dist = n_unit[0] * sc[0] + n_unit[1] * sc[1] + n_unit[2] * sc[2] + plane.ni * inv_n;
+        // Signed distance from sphere center to plane (matches inner_product: n.x - d = 0)
+        let dist = n_unit[0] * sc[0] + n_unit[1] * sc[1] + n_unit[2] * sc[2] - plane.ni * inv_n;
         if dist.abs() > r {
             return None; // No real intersection
         }

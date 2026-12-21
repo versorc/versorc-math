@@ -1088,7 +1088,7 @@ pub mod cuda {
             let pc = RmsNormPushConstants::new(d_model, eps, 0);
             let dims = CudaLaunchDims {
                 grid_dim: (1, 1, 1),
-                block_dim: (128, 1, 1),
+                block_dim: (256, 1, 1),
                 shared_mem_bytes: 0,
             };
             self.launch_with(&func, dims, synchronize, |args| {
@@ -1812,7 +1812,7 @@ pub mod cuda {
             let mut out_dev = self.alloc_device_zeros::<f32>(x.len())?;
             let dims = CudaLaunchDims {
                 grid_dim: (1, 1, 1),
-                block_dim: (128, 1, 1),
+                block_dim: (256, 1, 1),
                 shared_mem_bytes: 0,
             };
             self.launch_with(&func, dims, false, |args| {

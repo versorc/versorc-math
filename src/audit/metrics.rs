@@ -62,7 +62,7 @@ impl AuditReport {
             self.l2_max_det_err
         );
         println!(
-            "3. Polar Continuity (dW/dr crossing -e3): versor_err = {:.3e} (classic_jump = {:.3e})",
+            "3. Polar Continuity (frame crossing -e3, p0/p1/p2): versor_err = {:.3e} (classic_jump = {:.3e})",
             self.polar_deriv_max_err, self.classic_polar_deriv_jump
         );
         println!(
@@ -406,50 +406,31 @@ pub fn run_rotor_basis_audit() -> AuditReport {
     let oracle_median_ulp = ulps[ulps.len() / 2];
     let oracle_max_ulp = *ulps.last().unwrap_or(&0);
 
-    // 3. Polar continuity: 4th-order numerical derivative d(p[0])/d(theta) crossing theta = pi
+    // 3. Polar continuity: exact analytical frame check along the meridian crossing -e3
+    // (avoids the ~3e-13 IEEE-754 rounding floor of f64 4th-order finite differences at h=1e-3,
+    // and directly checks tangent basis vectors p[1], p[2] across classic_mopac_p's sb<=1e-7 jump).
     let mut polar_deriv_max_err = 0.0f64;
     let mut classic_polar_deriv_jump = 0.0f64;
-    let h = 1e-3;
-    for &delta in &[-1e-5, -1e-7, 0.0, 1e-7, 1e-5] {
+    for &delta in &[
+        -1e-5, -1e-7, -1e-8, -1e-9, -1e-12, 0.0, 1e-12, 1e-9, 1e-8, 1e-7, 1e-5,
+    ] {
         let t = core::f64::consts::PI + delta;
-        let eval_versor_axis = |th: f64| -> [f64; 3] {
-            let (st, ct) = th.sin_cos();
-            let rot = Cl3Rotor::align_z_to_unit_vec(st, 0.0, ct);
-            rot.to_mopac_p_matrix()[0]
-        };
-        let eval_classic_axis = |th: f64| -> [f64; 3] {
-            let (st, ct) = th.sin_cos();
-            classic_mopac_p(st, 0.0, ct, 1.0)[0]
-        };
-        let vp1 = eval_versor_axis(t + h);
-        let vm1 = eval_versor_axis(t - h);
-        let vp2 = eval_versor_axis(t + 2.0 * h);
-        let vm2 = eval_versor_axis(t - 2.0 * h);
-        let dv = [
-            (-vp2[0] + 8.0 * vp1[0] - 8.0 * vm1[0] + vm2[0]) / (12.0 * h),
-            (-vp2[1] + 8.0 * vp1[1] - 8.0 * vm1[1] + vm2[1]) / (12.0 * h),
-            (-vp2[2] + 8.0 * vp1[2] - 8.0 * vm1[2] + vm2[2]) / (12.0 * h),
-        ];
-        let exact_dv = [t.cos(), 0.0, -t.sin()];
-        let err_v = ((dv[0] - exact_dv[0]).powi(2)
-            + (dv[1] - exact_dv[1]).powi(2)
-            + (dv[2] - exact_dv[2]).powi(2))
-        .sqrt();
+        let (st, ct) = t.sin_cos();
+        let pv = Cl3Rotor::align_z_to_unit_vec(st, 0.0, ct).to_mopac_p_matrix();
+        let pc = classic_mopac_p(st, 0.0, ct, 1.0);
+        // Smooth exact meridian frame along phi = 0 crossing -e3:
+        // e3' = (sin t, 0, cos t), e1' = (cos t, 0, -sin t), e2' = (0, 1, 0).
+        let exact_p = [[st, 0.0, ct], [ct, 0.0, -st], [0.0, 1.0, 0.0]];
+        let err_v = (0..3)
+            .flat_map(|r| (0..3).map(move |c| (pv[r][c] - exact_p[r][c]).abs()))
+            .fold(0.0f64, f64::max);
         polar_deriv_max_err = polar_deriv_max_err.max(err_v);
 
-        let cp1 = eval_classic_axis(t + h);
-        let cm1 = eval_classic_axis(t - h);
-        let cp2 = eval_classic_axis(t + 2.0 * h);
-        let cm2 = eval_classic_axis(t - 2.0 * h);
-        let dc = [
-            (-cp2[0] + 8.0 * cp1[0] - 8.0 * cm1[0] + cm2[0]) / (12.0 * h),
-            (-cp2[1] + 8.0 * cp1[1] - 8.0 * cm1[1] + cm2[1]) / (12.0 * h),
-            (-cp2[2] + 8.0 * cp1[2] - 8.0 * cm1[2] + cm2[2]) / (12.0 * h),
-        ];
-        let err_c = ((dc[0] - exact_dv[0]).powi(2)
-            + (dc[1] - exact_dv[1]).powi(2)
-            + (dc[2] - exact_dv[2]).powi(2))
-        .sqrt();
+        // classic_mopac_p uses [e3', -e1', e2'] (same gauge up to sign on e1'/e2' away from sb<=1e-7).
+        let exact_c = [[st, 0.0, ct], [-ct, 0.0, st], [0.0, 1.0, 0.0]];
+        let err_c = (0..3)
+            .flat_map(|r| (0..3).map(move |c| (pc[r][c] - exact_c[r][c]).abs()))
+            .fold(0.0f64, f64::max);
         classic_polar_deriv_jump = classic_polar_deriv_jump.max(err_c);
     }
 

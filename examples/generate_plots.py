@@ -203,9 +203,9 @@ def render_all_pngs() -> None:
         xs, ys, zs, color="#00ccff", alpha=0.18, lw=0.6, label=f"Conformal Sphere S (Radius={sphere.radius:.1f})"
     )
 
-    # Intersection cutting plane Pi: n=(0,0,1), d=-0.8 (plane z = +0.8)
+    # Intersection cutting plane Pi: n=(0,0,1), d=plane_z (plane n.x - d = 0 -> z = +0.8)
     plane_z = 0.8
-    cga_circle = CgaCircle.from_sphere_plane(sphere, [0.0, 0.0, 1.0], -plane_z)
+    cga_circle = CgaCircle.from_sphere_plane(sphere, [0.0, 0.0, 1.0], plane_z)
     c_center = cga_circle.center
     c_radius = cga_circle.radius
 

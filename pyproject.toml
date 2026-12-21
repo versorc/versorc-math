@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "versorc-math"
 version = "0.2.2"
 description = "Clifford Geometric Algebra, 64-byte DOP Versor Kernels, and High-Dimensional Quantization"
-readme = "README.md"
+readme = "README_PYPI.md"
 authors = [{ name = "The VersorC Project Contributors", email = "zeph.systems@proton.me" }]
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
