@@ -4,7 +4,9 @@
 // ============================================================================
 
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::{PyBufferError, PyIndexError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyAttributeError, PyBufferError, PyIndexError, PyRuntimeError, PyTypeError, PyValueError,
+};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySlice, PyTuple, PyType};
@@ -1541,10 +1543,22 @@ impl PyCgaSphere {
         VersorBufferF32::from_vec_1d(self.to_list())
     }
 
-    fn invert_in_sphere(&self, pt: &PyCgaPoint) -> PyCgaPoint {
-        PyCgaPoint {
-            inner: Box::new(pt.inner.invert_in_sphere(&self.inner)),
-        }
+    fn invert_in_sphere(&self, py: Python<'_>, pt: &Bound<'_, PyAny>) -> PyResult<PyCgaPoint> {
+        let p = if let Ok(cp) = pt.extract::<PyRef<'_, PyCgaPoint>>() {
+            *cp.inner
+        } else {
+            let coords = extract_f32_1d(py, pt)?;
+            if coords.len() != 3 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected CgaPoint or 3-element coordinate sequence, got length {}",
+                    coords.len()
+                )));
+            }
+            CgaPoint::point(coords[0], coords[1], coords[2])
+        };
+        Ok(PyCgaPoint {
+            inner: Box::new(p.invert_in_sphere(&self.inner)),
+        })
     }
 
     fn __repr__(&self) -> String {
@@ -1691,10 +1705,22 @@ impl PyCgaConformalMotor {
         })
     }
 
-    fn transform_point(&self, pt: &PyCgaPoint) -> PyCgaPoint {
-        PyCgaPoint {
-            inner: Box::new(self.inner.transform_point(&pt.inner)),
-        }
+    fn transform_point(&self, py: Python<'_>, pt: &Bound<'_, PyAny>) -> PyResult<PyCgaPoint> {
+        let p = if let Ok(cp) = pt.extract::<PyRef<'_, PyCgaPoint>>() {
+            *cp.inner
+        } else {
+            let coords = extract_f32_1d(py, pt)?;
+            if coords.len() != 3 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected CgaPoint or 3-element coordinate sequence, got length {}",
+                    coords.len()
+                )));
+            }
+            CgaPoint::point(coords[0], coords[1], coords[2])
+        };
+        Ok(PyCgaPoint {
+            inner: Box::new(self.inner.transform_point(&p)),
+        })
     }
 
     fn __repr__(&self) -> String {
@@ -2720,6 +2746,39 @@ impl PyDeviceBufferF32 {
             }
         }
     }
+
+    #[getter]
+    #[allow(non_snake_case)]
+    fn __cuda_array_interface__(
+        &self,
+        #[allow(unused_variables)] py: Python<'_>,
+    ) -> PyResult<Py<PyDict>> {
+        match &self.storage {
+            #[cfg(feature = "cuda")]
+            DeviceBufferStorage::Cuda { runtime, buf, len } => {
+                let UniversalComputeContext::Cuda(rt) = runtime.as_ref() else {
+                    return Err(PyAttributeError::new_err(
+                        "Invalid CUDA device buffer runtime state",
+                    ));
+                };
+                let guard = buf
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let ptr = guard
+                    .raw_device_ptr(&rt.stream)
+                    .map_err(|e| PyRuntimeError::new_err(format!("CUDA device_ptr failed: {}", e)))?;
+                let dict = PyDict::new(py);
+                dict.set_item("shape", (*len,))?;
+                dict.set_item("typestr", f32::NUMPY_TYPESTR)?;
+                dict.set_item("data", (ptr, false))?;
+                dict.set_item("version", 3)?;
+                Ok(dict.unbind())
+            }
+            DeviceBufferStorage::Host { .. } => Err(PyAttributeError::new_err(
+                "__cuda_array_interface__ is only available on CUDA-resident DeviceBufferF32 instances",
+            )),
+        }
+    }
 }
 
 fn check_no_alias(
@@ -2765,9 +2824,16 @@ impl PyGpuComputeContext {
     }
 
     #[classmethod]
-    #[pyo3(signature = (backend = "auto"))]
-    fn init(_cls: &Bound<'_, PyType>, backend: &str) -> PyResult<Self> {
-        let ctx = match backend.trim().to_ascii_lowercase().as_str() {
+    #[pyo3(signature = (backend = "auto", warn_on_fallback = true, strict = false))]
+    fn init(
+        _cls: &Bound<'_, PyType>,
+        py: Python<'_>,
+        backend: &str,
+        warn_on_fallback: bool,
+        strict: bool,
+    ) -> PyResult<Self> {
+        let mode = backend.trim().to_ascii_lowercase();
+        let ctx = match mode.as_str() {
             "auto" => UniversalComputeContext::init_auto(),
             "prefer_vulkan" => UniversalComputeContext::init_prefer_vulkan(),
             "cpu" | "cpu_fallback" | "cpu-simd" => UniversalComputeContext::init_cpu(),
@@ -2797,6 +2863,21 @@ impl PyGpuComputeContext {
                 )));
             }
         };
+        if (mode == "auto" || mode == "prefer_vulkan") && !ctx.is_gpu_active() {
+            if strict {
+                return Err(PyRuntimeError::new_err(
+                    "No CUDA or Vulkan GPU backend available; fallback disabled by strict=True",
+                ));
+            }
+            if warn_on_fallback {
+                PyErr::warn(
+                    py,
+                    &py.get_type::<pyo3::exceptions::PyUserWarning>(),
+                    c"No CUDA or Vulkan GPU backend available; falling back to CPU-SIMD.",
+                    1,
+                )?;
+            }
+        }
         Ok(Self {
             inner: std::sync::Arc::new(ctx),
         })
@@ -3173,6 +3254,604 @@ impl PyGpuComputeContext {
                 };
                 crate::gpu::common::cpu_cl3_batch_into(a_mv, b_mv, op_code, o_mv)
                     .map_err(|e| PyValueError::new_err(format!("cl3_batch_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent in-place RoPE on a flat `[n_heads * head_dim]` `DeviceBufferF32`.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (q, pos, n_heads, head_dim, rope_theta = 10000.0, is_neox = true, synchronize = false))]
+    fn dispatch_rope_device(
+        &self,
+        q: &Bound<'_, PyDeviceBufferF32>,
+        pos: u32,
+        n_heads: u32,
+        head_dim: u32,
+        rope_theta: f32,
+        is_neox: bool,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        let q_ref = q.borrow();
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &q_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (UniversalComputeContext::Cuda(rt), DeviceBufferStorage::Cuda { buf: qb, .. }) => {
+                let mut qg = qb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_rope_device(&mut qg, pos, n_heads, head_dim, rope_theta, is_neox, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("rope_device failed: {}", e)))
+            }
+            (_, DeviceBufferStorage::Host { data: qd }) => {
+                let mut qg = qd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                crate::gpu::common::cpu_rope(&mut qg, pos, n_heads, head_dim, rope_theta, is_neox)
+                    .map_err(|e| PyValueError::new_err(format!("rope_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent PGA rigid transform on homogeneous `[N*4]` (`xyzw`) `DeviceBufferF32` buffers.
+    #[pyo3(signature = (points_xyzw, out_xyzw, motor, synchronize = false))]
+    fn dispatch_pga_transform_device(
+        &self,
+        points_xyzw: &Bound<'_, PyDeviceBufferF32>,
+        out_xyzw: &Bound<'_, PyDeviceBufferF32>,
+        motor: &PyPgaMotor,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(points_xyzw, out_xyzw, "points_xyzw vs out_xyzw")?;
+        let p_ref = points_xyzw.borrow();
+        let o_ref = out_xyzw.borrow();
+        let len = p_ref.__len__();
+        if !len.is_multiple_of(4) || o_ref.__len__() != len {
+            return Err(PyValueError::new_err(format!(
+                "PGA device buffers must match length divisible by 4 (in={}, out={})",
+                len,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len / 4)
+            .map_err(|_| PyValueError::new_err("PGA device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &p_ref.storage, &o_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: pb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let pg = pb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_pga_transform_device(&pg, &mut og, &motor.inner, _n_u32, _sync)
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("pga_transform_device failed: {}", e))
+                    })
+            }
+            (_, DeviceBufferStorage::Host { data: pd }, DeviceBufferStorage::Host { data: od }) => {
+                let pg = pd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len / 4;
+                let in_pts = cast_fixed_chunks::<4>(&pg, rows);
+                let out_pts = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 4]>(), rows)
+                };
+                crate::gpu::common::cpu_pga_transform_homogeneous_into(
+                    in_pts,
+                    &motor.inner,
+                    out_pts,
+                )
+                .map_err(|e| PyValueError::new_err(format!("pga_transform_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent CGA conformal transform on homogeneous `[N*4]` (`xyzw`) `DeviceBufferF32` buffers.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (points_xyzw, out_xyzw, op_type = 0, sphere_center = [0.0, 0.0, 0.0], sphere_radius = 1.0, params = [1.0, 0.0, 0.0], synchronize = false))]
+    fn dispatch_cga_transform_device(
+        &self,
+        points_xyzw: &Bound<'_, PyDeviceBufferF32>,
+        out_xyzw: &Bound<'_, PyDeviceBufferF32>,
+        op_type: u32,
+        sphere_center: [f32; 3],
+        sphere_radius: f32,
+        params: [f32; 3],
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(points_xyzw, out_xyzw, "points_xyzw vs out_xyzw")?;
+        let p_ref = points_xyzw.borrow();
+        let o_ref = out_xyzw.borrow();
+        let len = p_ref.__len__();
+        if !len.is_multiple_of(4) || o_ref.__len__() != len {
+            return Err(PyValueError::new_err(format!(
+                "CGA device buffers must match length divisible by 4 (in={}, out={})",
+                len,
+                o_ref.__len__()
+            )));
+        }
+        let n_u32 = u32::try_from(len / 4)
+            .map_err(|_| PyValueError::new_err("CGA device batch exceeds u32"))?;
+        let pc = match op_type {
+            0 => {
+                CgaTransformPushConstants::spherical_inversion(n_u32, sphere_center, sphere_radius)
+            }
+            1 => CgaTransformPushConstants::dilation(n_u32, params[0]),
+            2 => CgaTransformPushConstants::translation(n_u32, params),
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid CGA op_type {}: expected 0 (inversion), 1 (dilation), or 2 (translation)",
+                    op_type
+                )));
+            }
+        };
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &p_ref.storage, &o_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: pb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let pg = pb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_cga_transform_device(&pg, &mut og, &pc, n_u32, _sync)
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("cga_transform_device failed: {}", e))
+                    })
+            }
+            (_, DeviceBufferStorage::Host { data: pd }, DeviceBufferStorage::Host { data: od }) => {
+                let pg = pd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len / 4;
+                let in_pts = cast_fixed_chunks::<4>(&pg, rows);
+                let out_pts = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 4]>(), rows)
+                };
+                crate::gpu::common::cpu_cga_transform_homogeneous_into(in_pts, &pc, out_pts)
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("cga_transform_device failed: {}", e))
+                    })
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent `Cl(2, 0)` batch op (`0..=4`) on flat `[N*4]` `DeviceBufferF32` buffers.
+    #[pyo3(signature = (a, b, out, op_code = 0, synchronize = false))]
+    fn dispatch_cl2_batch_device(
+        &self,
+        a: &Bound<'_, PyDeviceBufferF32>,
+        b: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        op_code: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(a, out, "a vs out")?;
+        check_no_alias(b, out, "b vs out")?;
+        let a_ref = a.borrow();
+        let b_ref = b.borrow();
+        let o_ref = out.borrow();
+        let len_a = a_ref.__len__();
+        if !len_a.is_multiple_of(4) || o_ref.__len__() != len_a {
+            return Err(PyValueError::new_err(format!(
+                "Cl2 device buffers must match length divisible by 4 (a={}, out={})",
+                len_a,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len_a / 4)
+            .map_err(|_| PyValueError::new_err("Cl2 device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &a_ref.storage,
+            &b_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ab, .. },
+                DeviceBufferStorage::Cuda { buf: bb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let bg = bb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_cl2_batch_device(&ag, &bg, op_code, &mut og, _n_u32, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("cl2_batch_device failed: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: ad },
+                DeviceBufferStorage::Host { data: bd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let ag = ad
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let bg = bd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len_a / 4;
+                let a_mv = cast_fixed_chunks::<4>(&ag, rows);
+                let b_mv = if op_code >= 2 {
+                    &[][..]
+                } else {
+                    if bg.len() != len_a {
+                        return Err(PyValueError::new_err(format!(
+                            "Binary Cl2 device op requires b.len() == a.len() ({} vs {})",
+                            bg.len(),
+                            len_a
+                        )));
+                    }
+                    cast_fixed_chunks::<4>(&bg, rows)
+                };
+                let o_mv = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 4]>(), rows)
+                };
+                crate::gpu::common::cpu_cl2_batch_into(a_mv, b_mv, op_code, o_mv)
+                    .map_err(|e| PyValueError::new_err(format!("cl2_batch_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent Quaternion / DualQuaternion batch op (`0=rotate, 1=mul, 2=dual_quat`).
+    #[pyo3(signature = (a, b, out, op_code = 0, synchronize = false))]
+    fn dispatch_quat_batch_device(
+        &self,
+        a: &Bound<'_, PyDeviceBufferF32>,
+        b: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        op_code: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(a, out, "a vs out")?;
+        check_no_alias(b, out, "b vs out")?;
+        let a_ref = a.borrow();
+        let b_ref = b.borrow();
+        let o_ref = out.borrow();
+        let len_a = a_ref.__len__();
+        if !len_a.is_multiple_of(4) || o_ref.__len__() != len_a {
+            return Err(PyValueError::new_err(format!(
+                "Quat device buffers must match length divisible by 4 (a={}, out={})",
+                len_a,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len_a / 4)
+            .map_err(|_| PyValueError::new_err("Quat device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &a_ref.storage,
+            &b_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ab, .. },
+                DeviceBufferStorage::Cuda { buf: bb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let bg = bb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_quat_batch_device(&ag, &bg, op_code, &mut og, _n_u32, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("quat_batch_device failed: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: ad },
+                DeviceBufferStorage::Host { data: bd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let ag = ad
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let bg = bd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len_a / 4;
+                let a_mv = cast_fixed_chunks::<4>(&ag, rows);
+                let o_mv = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 4]>(), rows)
+                };
+                crate::gpu::common::cpu_quat_batch_into(a_mv, &bg, op_code, o_mv)
+                    .map_err(|e| PyValueError::new_err(format!("quat_batch_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent Poincare batch op (`0..=5`) on flat `[N*3]` `DeviceBufferF32` buffers.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (u, v, out, op_code = 0, sphere_center = [0.0, 0.0, 0.0], sphere_radius = 1.0, synchronize = false))]
+    fn dispatch_poincare_batch_device(
+        &self,
+        u: &Bound<'_, PyDeviceBufferF32>,
+        v: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        op_code: u32,
+        sphere_center: [f32; 3],
+        sphere_radius: f32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(u, out, "u vs out")?;
+        check_no_alias(v, out, "v vs out")?;
+        let u_ref = u.borrow();
+        let v_ref = v.borrow();
+        let o_ref = out.borrow();
+        let len_u = u_ref.__len__();
+        if !len_u.is_multiple_of(3) || o_ref.__len__() != len_u {
+            return Err(PyValueError::new_err(format!(
+                "Poincare device buffers must match length divisible by 3 (u={}, out={})",
+                len_u,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len_u / 3)
+            .map_err(|_| PyValueError::new_err("Poincare device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &u_ref.storage,
+            &v_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ub, .. },
+                DeviceBufferStorage::Cuda { buf: vb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ug = ub
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let vg = vb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_poincare_batch_device(
+                    &ug,
+                    &vg,
+                    op_code,
+                    sphere_center,
+                    sphere_radius,
+                    &mut og,
+                    _n_u32,
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("poincare_batch_device failed: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: ud },
+                DeviceBufferStorage::Host { data: vd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let ug = ud
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let vg = vd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len_u / 3;
+                let u_pts = cast_fixed_chunks::<3>(&ug, rows);
+                let v_pts = if (2..=4).contains(&op_code) {
+                    &[][..]
+                } else {
+                    if vg.len() != len_u {
+                        return Err(PyValueError::new_err(format!(
+                            "Binary Poincare device op requires v.len() == u.len() ({} vs {})",
+                            vg.len(),
+                            len_u
+                        )));
+                    }
+                    cast_fixed_chunks::<3>(&vg, rows)
+                };
+                let o_pts = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 3]>(), rows)
+                };
+                crate::gpu::common::cpu_poincare_batch_into(
+                    u_pts,
+                    v_pts,
+                    op_code,
+                    sphere_center,
+                    sphere_radius,
+                    o_pts,
+                )
+                .map_err(|e| PyValueError::new_err(format!("poincare_batch_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent STA `Cl(1, 3)` batch op (`0=interval_sq, 1=bilinear_covariants`) on flat `[N*8]` buffers.
+    #[pyo3(signature = (input, out, op_code = 0, synchronize = false))]
+    fn dispatch_sta_batch_device(
+        &self,
+        input: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        op_code: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(input, out, "input vs out")?;
+        let i_ref = input.borrow();
+        let o_ref = out.borrow();
+        let len = i_ref.__len__();
+        if !len.is_multiple_of(8) || o_ref.__len__() != len {
+            return Err(PyValueError::new_err(format!(
+                "STA device buffers must match length divisible by 8 (in={}, out={})",
+                len,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len / 8)
+            .map_err(|_| PyValueError::new_err("STA device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &i_ref.storage, &o_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ib, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ig = ib
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_sta_batch_device(&ig, op_code, &mut og, _n_u32, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("sta_batch_device failed: {}", e)))
+            }
+            (_, DeviceBufferStorage::Host { data: id }, DeviceBufferStorage::Host { data: od }) => {
+                let ig = id
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len / 8;
+                let in_mv = cast_fixed_chunks::<8>(&ig, rows);
+                let out_mv = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 8]>(), rows)
+                };
+                crate::gpu::common::cpu_sta_batch_into(in_mv, op_code, out_mv)
+                    .map_err(|e| PyValueError::new_err(format!("sta_batch_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent E8/D8/FWHT8 batch op (`0=E8, 1=D8, 2=FWHT8`) on flat `[N*8]` buffers.
+    #[pyo3(signature = (input, out, op_code = 0, synchronize = false))]
+    fn dispatch_quant_lattice_batch_device(
+        &self,
+        input: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        op_code: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(input, out, "input vs out")?;
+        let i_ref = input.borrow();
+        let o_ref = out.borrow();
+        let len = i_ref.__len__();
+        if !len.is_multiple_of(8) || o_ref.__len__() != len {
+            return Err(PyValueError::new_err(format!(
+                "Quant/lattice device buffers must match length divisible by 8 (in={}, out={})",
+                len,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len / 8)
+            .map_err(|_| PyValueError::new_err("Quant/lattice device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &i_ref.storage, &o_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ib, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ig = ib
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_quant_lattice_batch_device(&ig, op_code, &mut og, _n_u32, _sync)
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("quant_lattice_batch_device failed: {}", e))
+                    })
+            }
+            (_, DeviceBufferStorage::Host { data: id }, DeviceBufferStorage::Host { data: od }) => {
+                let ig = id
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len / 8;
+                let in_mv = cast_fixed_chunks::<8>(&ig, rows);
+                let out_mv = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 8]>(), rows)
+                };
+                crate::gpu::common::cpu_quant_lattice_batch_into(in_mv, op_code, out_mv).map_err(
+                    |e| PyValueError::new_err(format!("quant_lattice_batch_device failed: {}", e)),
+                )
             }
             #[cfg(feature = "cuda")]
             _ => Err(PyValueError::new_err(

@@ -341,9 +341,10 @@ p_dist = ctx.dispatch_poincare_distance([[0.0, 0.0, 0.0]], [[0.6, 0.0, 0.0]]).to
 ```
 
 Available `UniversalComputeContext` / `GpuComputeContext` methods:
-- Discovery & selection: `probe_devices()`, `init(backend="auto")`, `backend_name()`, `is_gpu_active()`, `capabilities()`, `sync()`
+- Discovery & selection: `probe_devices()`, `init(backend="auto", warn_on_fallback=True, strict=False)`, `backend_name()`, `is_gpu_active()`, `capabilities()`, `sync()`
 - One-shot dispatchers (all 13 run on CUDA, Vulkan, or CPU fallback with zero-copy borrowing for C-contiguous PEP 3118 `float32` inputs): `dispatch_vec_add`, `dispatch_silu_mul`, `dispatch_rmsnorm`, `dispatch_rope`, `dispatch_cl3_batch`, `dispatch_cl2_batch`, `dispatch_poincare_batch`, `dispatch_poincare_distance`, `dispatch_pga_transform`, `dispatch_cga_transform`, `dispatch_quat_batch`, `dispatch_sta_batch`, `dispatch_quant_lattice_batch`
-- Persistent device-resident pipeline (`DeviceBufferF32`, CUDA VRAM via `SmartCudaBuffer`, host fallback otherwise with `is_on_gpu() == False`): `upload(data)`, `alloc(length)`, `download()`, `dispatch_vec_add_device`, `dispatch_silu_mul_device`, `dispatch_rmsnorm_device`, `dispatch_cl3_batch_device`
+- Persistent device-resident pipeline (`DeviceBufferF32`, CUDA VRAM via `SmartCudaBuffer` with zero-copy `__cuda_array_interface__`; host fallback on CPU/Vulkan with `is_on_gpu() == False`): `upload(data)`, `alloc(length)`, `download()`, and all 12 `dispatch_*_device` methods (`vec_add`, `silu_mul`, `rmsnorm`, `rope`, `pga_transform`, `cga_transform`, `cl3_batch`, `cl2_batch`, `quat_batch`, `poincare_batch`, `sta_batch`, `quant_lattice_batch`).
+- PEP 561 typing: ships `python/versorc_math/py.typed` and `_versorc_math.pyi` type stubs; `CgaSphere.invert_in_sphere` and `CgaConformalMotor.transform_point` accept either `CgaPoint` or a 3-element coordinate sequence.
 - Static Python API tree: `vm.catalog()` or `vm.catalog(section="gpu")` (prints usage snippets, parameters, backends, and concise English descriptions).
 - Parameterized GPU domain audit: `vm.audit.run_gpu_audit(backends="available", reference="cpu", seed=42, n_random=64)` or `python -m versorc_math.audit --backends all --save-baseline base.json` (12 Slang AOT kernels x 5 mathematical oracles + 12 seeded fuzz checks + invalid-arg/`NaN`/`Inf`/strided-NumPy/repeatability soak + JSON regression diff; Rust mirror under `--features audit`).
 

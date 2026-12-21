@@ -636,6 +636,24 @@ pub mod cuda {
                 }
             }
         }
+        /// Return the raw CUDA device pointer (`CUdeviceptr`) after synchronizing `stream`.
+        pub fn raw_device_ptr(&self, stream: &Arc<CudaStream>) -> Result<u64, String> {
+            use cudarc::driver::DevicePtr;
+            stream
+                .synchronize()
+                .map_err(|e| format!("CUDA synchronize failed: {:?}", e))?;
+            let ptr = match self {
+                Self::Unified(u) => {
+                    let (p, _sync) = u.device_ptr(stream);
+                    p
+                }
+                Self::DevicePinned { device, .. } => {
+                    let (p, _sync) = device.device_ptr(stream);
+                    p
+                }
+            };
+            Ok(ptr)
+        }
     }
 
     /// Cached CUDA runtime managing device context, stream, PTX module registry, and smart memory.
@@ -1123,6 +1141,374 @@ pub mod cuda {
                     args.arg(&pc);
                     Self::push_smart_ref(args, a);
                     Self::push_smart_ref(args, b);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for in-place `rope` on a persistent `SmartCudaBuffer`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_rope_device(
+            &self,
+            q: &mut SmartCudaBuffer<f32>,
+            pos: u32,
+            n_heads: u32,
+            head_dim: u32,
+            rope_theta: f32,
+            is_neox: bool,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            let need = (n_heads as usize)
+                .checked_mul(head_dim as usize)
+                .ok_or_else(|| "RoPE element count overflow".to_string())?;
+            if q.len() < need {
+                return Err(format!(
+                    "SmartCudaBuffer length {} smaller than n_heads*head_dim={}",
+                    q.len(),
+                    need
+                ));
+            }
+            if !head_dim.is_multiple_of(2) {
+                return Err(format!(
+                    "head_dim ({}) must be even for 2D spinor rotations",
+                    head_dim
+                ));
+            }
+            let total_pairs = n_heads
+                .checked_mul(head_dim / 2)
+                .ok_or_else(|| "RoPE pair count overflow".to_string())?;
+            if total_pairs == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::Rope)?;
+            let pc = RopePushConstants::new(pos, n_heads, head_dim, rope_theta, is_neox);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(total_pairs, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_arg(args, q);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `pga_transform` on homogeneous `[N*4]` (`xyzw`) buffers.
+        pub fn dispatch_pga_transform_device(
+            &self,
+            points_xyzw: &SmartCudaBuffer<f32>,
+            out_xyzw: &mut SmartCudaBuffer<f32>,
+            motor: &PgaMotor,
+            num_points: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            let need = (num_points as usize)
+                .checked_mul(4)
+                .ok_or_else(|| "PGA element count overflow".to_string())?;
+            if points_xyzw.len() < need || out_xyzw.len() < need {
+                return Err(format!(
+                    "SmartCudaBuffer length smaller than required {} floats (in={}, out={})",
+                    need,
+                    points_xyzw.len(),
+                    out_xyzw.len()
+                ));
+            }
+            if num_points == 0 {
+                return Ok(());
+            }
+            let unit_motor = motor.normalized();
+            let func = self.load_slang_kernel(SlangKernelId::PgaTransform)?;
+            let pc = PgaTransformPushConstants::new(num_points, &unit_motor);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_points, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, points_xyzw);
+                    Self::push_smart_arg(args, out_xyzw);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `cga_transform` on homogeneous `[N*4]` (`xyzw`) buffers.
+        pub fn dispatch_cga_transform_device(
+            &self,
+            points_xyzw: &SmartCudaBuffer<f32>,
+            out_xyzw: &mut SmartCudaBuffer<f32>,
+            pc: &CgaTransformPushConstants,
+            num_points: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if pc.op_type > 2 {
+                return Err(format!(
+                    "Invalid CGA op_type {} (expected 0=inversion, 1=dilation, 2=translation)",
+                    pc.op_type
+                ));
+            }
+            let need = (num_points as usize)
+                .checked_mul(4)
+                .ok_or_else(|| "CGA element count overflow".to_string())?;
+            if points_xyzw.len() < need || out_xyzw.len() < need {
+                return Err(format!(
+                    "SmartCudaBuffer length smaller than required {} floats (in={}, out={})",
+                    need,
+                    points_xyzw.len(),
+                    out_xyzw.len()
+                ));
+            }
+            if num_points == 0 {
+                return Ok(());
+            }
+            let mut bound_pc = *pc;
+            bound_pc.num_points = num_points;
+            let func = self.load_slang_kernel(SlangKernelId::CgaTransform)?;
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_points, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&bound_pc);
+                    Self::push_smart_ref(args, points_xyzw);
+                    Self::push_smart_arg(args, out_xyzw);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `cl2_batch` (`op_code` `0..=4`) on flat `[N*4]` buffers.
+        pub fn dispatch_cl2_batch_device(
+            &self,
+            a: &SmartCudaBuffer<f32>,
+            b: &SmartCudaBuffer<f32>,
+            op_code: u32,
+            out: &mut SmartCudaBuffer<f32>,
+            num_elements: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 4 {
+                return Err(format!(
+                    "Invalid Cl(2, 0) batch op_code {} (expected 0..=4)",
+                    op_code
+                ));
+            }
+            let need = (num_elements as usize)
+                .checked_mul(4)
+                .ok_or_else(|| "Cl2 device buffer element count overflow".to_string())?;
+            let is_binary = op_code == 0 || op_code == 1;
+            if a.len() < need || out.len() < need || (is_binary && b.len() < need) {
+                return Err(format!(
+                    "SmartCudaBuffer length smaller than required {} floats (a={}, b={}, out={})",
+                    need,
+                    a.len(),
+                    b.len(),
+                    out.len()
+                ));
+            }
+            if num_elements == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::Cl2Batch)?;
+            let pc = Cl2BatchPushConstants::new(num_elements, op_code);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_elements, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, a);
+                    Self::push_smart_ref(args, b);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `quat_batch` (`0=rotate, 1=mul, 2=dual_quat`).
+        pub fn dispatch_quat_batch_device(
+            &self,
+            a: &SmartCudaBuffer<f32>,
+            b: &SmartCudaBuffer<f32>,
+            op_code: u32,
+            out: &mut SmartCudaBuffer<f32>,
+            num_elements: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 2 {
+                return Err(format!(
+                    "Invalid Quaternion batch op_code {} (expected 0..=2)",
+                    op_code
+                ));
+            }
+            let need_a = (num_elements as usize)
+                .checked_mul(4)
+                .ok_or_else(|| "Quaternion element count overflow".to_string())?;
+            let need_b = (num_elements as usize)
+                .checked_mul(if op_code == 2 { 8 } else { 4 })
+                .ok_or_else(|| "Quaternion b element count overflow".to_string())?;
+            if a.len() < need_a || out.len() < need_a || b.len() < need_b {
+                return Err(format!(
+                    "SmartCudaBuffer length too small (a={} need {}, b={} need {}, out={} need {})",
+                    a.len(),
+                    need_a,
+                    b.len(),
+                    need_b,
+                    out.len(),
+                    need_a
+                ));
+            }
+            if num_elements == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::QuatBatch)?;
+            let pc = QuatBatchPushConstants::new(num_elements, op_code);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_elements, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, a);
+                    Self::push_smart_ref(args, b);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `poincare_batch` (`0..=5`) on flat `[N*3]` buffers.
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_poincare_batch_device(
+            &self,
+            u: &SmartCudaBuffer<f32>,
+            v: &SmartCudaBuffer<f32>,
+            op_code: u32,
+            sphere_center: [f32; 3],
+            sphere_radius: f32,
+            out: &mut SmartCudaBuffer<f32>,
+            num_elements: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 5 {
+                return Err(format!(
+                    "Invalid Poincare batch op_code {} (expected 0..=5)",
+                    op_code
+                ));
+            }
+            let need = (num_elements as usize)
+                .checked_mul(3)
+                .ok_or_else(|| "Poincare element count overflow".to_string())?;
+            let is_binary = op_code == 0 || op_code == 1 || op_code == 5;
+            if u.len() < need || out.len() < need || (is_binary && v.len() < need) {
+                return Err(format!(
+                    "SmartCudaBuffer length smaller than required {} floats (u={}, v={}, out={})",
+                    need,
+                    u.len(),
+                    v.len(),
+                    out.len()
+                ));
+            }
+            if num_elements == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::PoincareBatch)?;
+            let pc = PoincareBatchPushConstants::new(
+                num_elements,
+                op_code,
+                sphere_center,
+                sphere_radius,
+            );
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_elements, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, u);
+                    Self::push_smart_ref(args, v);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `sta_batch` (`0=interval_sq, 1=bilinear_covariants`) on flat `[N*8]` buffers.
+        pub fn dispatch_sta_batch_device(
+            &self,
+            input: &SmartCudaBuffer<f32>,
+            op_code: u32,
+            out: &mut SmartCudaBuffer<f32>,
+            num_elements: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 1 {
+                return Err(format!(
+                    "Invalid STA batch op_code {} (expected 0..=1)",
+                    op_code
+                ));
+            }
+            let need = (num_elements as usize)
+                .checked_mul(8)
+                .ok_or_else(|| "STA device buffer element count overflow".to_string())?;
+            if input.len() < need || out.len() < need {
+                return Err(format!(
+                    "SmartCudaBuffer length smaller than required {} floats (in={}, out={})",
+                    need,
+                    input.len(),
+                    out.len()
+                ));
+            }
+            if num_elements == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::StaBatch)?;
+            let pc = StaBatchPushConstants::new(num_elements, op_code);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_elements, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, input);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `quant_lattice_batch` (`0=E8, 1=D8, 2=FWHT8`) on flat `[N*8]` buffers.
+        pub fn dispatch_quant_lattice_batch_device(
+            &self,
+            input: &SmartCudaBuffer<f32>,
+            op_code: u32,
+            out: &mut SmartCudaBuffer<f32>,
+            num_elements: u32,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 2 {
+                return Err(format!(
+                    "Invalid quant/lattice batch op_code {} (expected 0..=2)",
+                    op_code
+                ));
+            }
+            let need = (num_elements as usize)
+                .checked_mul(8)
+                .ok_or_else(|| "Quant/lattice device buffer element count overflow".to_string())?;
+            if input.len() < need || out.len() < need {
+                return Err(format!(
+                    "SmartCudaBuffer length smaller than required {} floats (in={}, out={})",
+                    need,
+                    input.len(),
+                    out.len()
+                ));
+            }
+            if num_elements == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::QuantLatticeBatch)?;
+            let pc = QuantLatticeBatchPushConstants::new(num_elements, op_code);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(num_elements, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, input);
                     Self::push_smart_arg(args, out);
                 },
             )

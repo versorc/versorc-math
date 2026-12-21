@@ -13,8 +13,8 @@ _SECTIONS = {
         [
             (
                 "UniversalComputeContext / GpuComputeContext",
-                'ctx = vm.UniversalComputeContext.init(backend="auto")',
-                "backend: 'auto' | 'cuda' | 'vulkan' | 'prefer_vulkan' | 'cpu'",
+                'ctx = vm.UniversalComputeContext.init(backend="auto", warn_on_fallback=True, strict=False)',
+                "backend: 'auto' | 'cuda' | 'vulkan' | 'prefer_vulkan' | 'cpu', warn_on_fallback, strict",
                 "CUDA (PTX/NVRTC) -> Vulkan (SPIR-V, DEVICE_LOCAL on discrete / zero-copy on UMA) -> CPU-SIMD",
                 "Unified compute context with safe dynamic library loading and automatic fallback.",
             ),
@@ -237,10 +237,10 @@ _SECTIONS = {
             ),
             (
                 "DeviceBufferF32",
-                "d = ctx.upload(arr); ctx.dispatch_silu_mul_device(g, u, d); out = d.download()",
-                "upload(x), alloc(n), download(), is_on_gpu(), backend_name(), sync(), dispatch_*_device",
+                "d = ctx.upload(arr); ctx.dispatch_silu_mul_device(g, u, d); cai = d.__cuda_array_interface__",
+                "upload(x), alloc(n), download(), __cuda_array_interface__, is_on_gpu(), sync(), 12 dispatch_*_device",
                 "CUDA VRAM / Host fallback",
-                "Persistent buffer for chained vec_add, silu_mul, rmsnorm, and cl3_batch dispatches without per-op copies.",
+                "Persistent buffer for all 12 Slang AOT kernels without per-op copies; exposes zero-copy CUDA array interface.",
             ),
             (
                 "ganja",

@@ -375,6 +375,108 @@ class TestUniversalComputeContextPython(unittest.TestCase):
             cl3_ref = [x for row in ctx.dispatch_cl3_batch(cl3_a, cl3_b, op_code=0).tolist() for x in row]
             assert_vec_close(self, co_d.download().tolist(), cl3_ref, abs_tol=1e-5)
 
+            # Remaining 8 device-resident Slang AOT kernels
+            # 5. rope_device (in-place)
+            rope_in = [math.sin(i * 0.09) for i in range(4 * 16)]
+            rp_d = ctx.upload(rope_in)
+            ctx.dispatch_rope_device(rp_d, pos=13, n_heads=4, head_dim=16, rope_theta=10000.0, is_neox=True, synchronize=True)
+            rp_ref = ctx.dispatch_rope(rope_in, 13, 4, 16, 10000.0, True).tolist()
+            assert_vec_close(self, rp_d.download().tolist(), rp_ref, abs_tol=1e-5)
+
+            # 6. pga_transform_device ([N*4] xyzw)
+            pts3 = [[math.sin(i * 0.13) * 2.0, math.cos(i * 0.17) * 1.5, math.sin(i * 0.21)] for i in range(20)]
+            pts4_flat = [v for p in pts3 for v in (p[0], p[1], p[2], 1.0)]
+            motor = vm.PgaMotor([1.0, -0.5, 0.25], [0.2, 0.7, -0.5], 0.9)
+            p_in_d = ctx.upload(pts4_flat)
+            p_out_d = ctx.alloc(len(pts4_flat))
+            ctx.dispatch_pga_transform_device(p_in_d, p_out_d, motor, synchronize=True)
+            p_ref3 = ctx.dispatch_pga_transform(pts3, motor).tolist()
+            p_act4 = p_out_d.download().tolist()
+            for idx, r3 in enumerate(p_ref3):
+                assert_vec_close(self, p_act4[idx * 4 : idx * 4 + 3], r3, abs_tol=1e-5)
+
+            # 7. cga_transform_device ([N*4] xyzw)
+            c_out_d = ctx.alloc(len(pts4_flat))
+            ctx.dispatch_cga_transform_device(p_in_d, c_out_d, op_type=0, sphere_center=[0.5, -0.25, 0.75], sphere_radius=2.5, synchronize=True)
+            c_ref3 = ctx.dispatch_cga_transform(pts3, 0, [0.5, -0.25, 0.75], 2.5).tolist()
+            c_act4 = c_out_d.download().tolist()
+            for idx, r3 in enumerate(c_ref3):
+                assert_vec_close(self, c_act4[idx * 4 : idx * 4 + 3], r3, abs_tol=1e-5)
+
+            # 8. cl2_batch_device
+            cl2_a = [[2.2, 0.3, -0.4, 0.2] for _ in range(12)]
+            cl2_b = [[0.5, -0.1, 0.8, -0.3] for _ in range(12)]
+            c2a_d = ctx.upload([x for row in cl2_a for x in row])
+            c2b_d = ctx.upload([x for row in cl2_b for x in row])
+            c2o_d = ctx.alloc(12 * 4)
+            ctx.dispatch_cl2_batch_device(c2a_d, c2b_d, c2o_d, op_code=0, synchronize=True)
+            c2_ref = [x for row in ctx.dispatch_cl2_batch(cl2_a, cl2_b, op_code=0).tolist() for x in row]
+            assert_vec_close(self, c2o_d.download().tolist(), c2_ref, abs_tol=1e-5)
+
+            # 9. quat_batch_device (op=2 dual quaternion)
+            qa = [[1.0, -0.5, 0.25, 0.0] for _ in range(10)]
+            dq = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.5, -0.25, 0.75] for _ in range(10)]
+            qa_d = ctx.upload([x for row in qa for x in row])
+            dq_d = ctx.upload([x for row in dq for x in row])
+            qo_d = ctx.alloc(10 * 4)
+            ctx.dispatch_quat_batch_device(qa_d, dq_d, qo_d, op_code=2, synchronize=True)
+            q_ref = [x for row in ctx.dispatch_quat_batch(qa, dq, op_code=2).tolist() for x in row]
+            assert_vec_close(self, qo_d.download().tolist(), q_ref, abs_tol=1e-5)
+
+            # 10. poincare_batch_device (op=0 Mobius add)
+            pu = [[0.1, -0.2, 0.15] for _ in range(12)]
+            pv = [[-0.05, 0.25, -0.1] for _ in range(12)]
+            pu_d = ctx.upload([x for row in pu for x in row])
+            pv_d = ctx.upload([x for row in pv for x in row])
+            po_d = ctx.alloc(12 * 3)
+            ctx.dispatch_poincare_batch_device(pu_d, pv_d, po_d, op_code=0, synchronize=True)
+            po_ref = [x for row in ctx.dispatch_poincare_batch(pu, pv, op_code=0).tolist() for x in row]
+            assert_vec_close(self, po_d.download().tolist(), po_ref, abs_tol=1e-5)
+
+            # 11. sta_batch_device (op=1)
+            st_in = [[1.5, 0.3, -0.2, 0.4, 0.1, -0.3, 0.2, 0.5] for _ in range(12)]
+            sti_d = ctx.upload([x for row in st_in for x in row])
+            sto_d = ctx.alloc(12 * 8)
+            ctx.dispatch_sta_batch_device(sti_d, sto_d, op_code=1, synchronize=True)
+            st_ref = [x for row in ctx.dispatch_sta_batch(st_in, op_code=1).tolist() for x in row]
+            assert_vec_close(self, sto_d.download().tolist(), st_ref, abs_tol=1e-5)
+
+            # 12. quant_lattice_batch_device (op=0 E8)
+            ql_in = [[0.3, -0.7, 1.2, 0.9, -1.4, 0.25, 0.8, -0.1] for _ in range(12)]
+            qli_d = ctx.upload([x for row in ql_in for x in row])
+            qlo_d = ctx.alloc(12 * 8)
+            ctx.dispatch_quant_lattice_batch_device(qli_d, qlo_d, op_code=0, synchronize=True)
+            ql_ref = [x for row in ctx.dispatch_quant_lattice_batch(ql_in, op_code=0).tolist() for x in row]
+            assert_vec_close(self, qlo_d.download().tolist(), ql_ref, abs_tol=1e-5)
+
+            # __cuda_array_interface__ contract
+            if backend == "cuda":
+                cai = o_d.__cuda_array_interface__
+                self.assertEqual(cai["shape"], (n,))
+                self.assertEqual(cai["typestr"], "<f4")
+                self.assertEqual(cai["version"], 3)
+                self.assertGreater(cai["data"][0], 0)
+            else:
+                with self.assertRaises(AttributeError):
+                    _ = o_d.__cuda_array_interface__
+
+        # Backward-compatible CgaPoint | Sequence[float] input
+        sph = vm.CgaSphere(0.0, 0.0, 0.0, 2.0)
+        p_obj = vm.CgaPoint(4.0, 0.0, 0.0)
+        assert_vec_close(
+            self,
+            sph.invert_in_sphere(p_obj).to_euclidean(),
+            sph.invert_in_sphere([4.0, 0.0, 0.0]).to_euclidean(),
+            abs_tol=1e-6,
+        )
+        cm = vm.CgaConformalMotor.from_translation(1.0, -2.0, 3.0)
+        assert_vec_close(
+            self,
+            cm.transform_point(p_obj).to_euclidean(),
+            cm.transform_point([4.0, 0.0, 0.0]).to_euclidean(),
+            abs_tol=1e-6,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
