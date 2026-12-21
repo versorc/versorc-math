@@ -1,6 +1,6 @@
 {
-  "title": "versorc-math: High-Performance Clifford Geometric Algebra & Versor Quantization Engine",
-  "description": "A zero-overhead, SIMD-accelerated Clifford Geometric Algebra library and Dyadic Versor quantization engine in Rust and Python, supporting Cl(3,0), Cl(2,0), 3D PGA Cl*(3,0,1), 3D CGA Cl(4,1), 4D Spacetime Algebra Cl(1,3) with full Lounesto spinor classification, Gosset E8 lattice closest-vector decoding, and TurboQuant 3-bit isotropic versor rotations.",
+  "title": "versorc-math: Clifford Geometric Algebra & Versor Quantization Engine",
+  "description": "A SIMD-accelerated Clifford Geometric Algebra library and Dyadic Versor quantization engine in Rust and Python with zero mandatory runtime dependencies, supporting Cl(3,0), Cl(2,0), 3D PGA Cl*(3,0,1), 3D CGA Cl(4,1), 4D Spacetime Algebra Cl(1,3) with Lounesto spinor classification, Gosset E8 lattice closest-vector decoding, TurboQuant 3-bit isotropic versor rotations, and single-source Slang AOT GPU backends (Vulkan SPIR-V, CUDA PTX/NVRTC) with CPU fallback.",
   "creators": [
     {
       "name": "The VersorC Project Contributors"
@@ -21,7 +21,10 @@
     "e8 lattice",
     "rust",
     "python",
-    "vulkan"
+    "vulkan",
+    "cuda",
+    "slang"
   ],
+  "version": "0.2.2",
   "upload_type": "software"
 }

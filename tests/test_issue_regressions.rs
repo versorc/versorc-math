@@ -13,7 +13,7 @@ use versorc_math::prelude::*;
 
 #[test]
 fn test_issue001_safe_auto_dispatch_matches_scalar_on_any_cpu() {
-    // Verifies that *_auto entrypoints run safely on both AVX2 and non-AVX2 hosts (e.g. Bay Trail).
+    // Verifies that *_auto entrypoints run safely on both AVX2 and non-AVX2 x86-64 hosts.
     let _has_avx2 = cpu_supports_avx2();
     let _has_fma = cpu_supports_avx2_fma();
 

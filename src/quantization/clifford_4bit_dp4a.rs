@@ -4,7 +4,7 @@
 //
 // Group-64 symmetric offset-8 INT4 (q in [-8..+7]) paired with Dyadic Walsh-
 // Hadamard Versor rotation and Vulkan `VK_KHR_shader_integer_dot_product`
-// (`dotPacked4x8EXT` / Ada Lovelace hardware DP4A):
+// (`dotPacked4x8EXT` / SM 6.1+ hardware INT8 DP4A):
 //   - 128 weights per pair block = 68 bytes (17 x u32) = 4.2500 bpw exactly
 //   - -5.6% smaller than VrcAsym64 (4.50 bpw) with ~3x lower MSE than Clifford3
 //   - Layout:

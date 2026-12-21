@@ -203,5 +203,178 @@ class TestVulkanGpuComputeContextPython(unittest.TestCase):
         np.testing.assert_allclose(out_arr, [1.5, 3.5, 5.5, 7.5], atol=1e-5)
 
 
+class TestUniversalComputeContextPython(unittest.TestCase):
+    def test_alias_and_cpu_fallback_all_kernels(self):
+        self.assertIs(vm.UniversalComputeContext, vm.GpuComputeContext)
+        cpu = vm.UniversalComputeContext.init("cpu")
+        self.assertEqual(cpu.backend_name(), "CPU-SIMD")
+        self.assertFalse(cpu.is_gpu_active())
+        caps = cpu.capabilities()
+        self.assertEqual(caps["backend"], "CPU-SIMD")
+        self.assertTrue(caps["supports_float64"])
+
+        a = [float(i) * 0.25 for i in range(129)]
+        b = [1.5 - float(i) * 0.1 for i in range(129)]
+        gate = [math.sin(i * 0.09) for i in range(129)]
+        up = [math.cos(i * 0.07) for i in range(129)]
+        x = [math.sin(i * 0.05) for i in range(512)]
+        gamma = [0.75 + 0.001 * i for i in range(512)]
+        q = [math.sin(i * 0.04) for i in range(4 * 64)]
+        cl_a = [[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]] * 8
+        cl_b = [[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]] * 8
+        u = [[0.1, 0.2, -0.1], [0.0, 0.0, 0.0]]
+        v = [[-0.2, 0.1, 0.2], [0.6, 0.0, 0.0]]
+        motor = PgaMotor(translation=[1.0, -2.0, 3.0], rotation_axis=[0.0, 0.0, 1.0], angle_rad=0.5)
+
+        ref = {
+            "vec_add": cpu.dispatch_vec_add(a, b).tolist(),
+            "silu_mul": cpu.dispatch_silu_mul(gate, up).tolist(),
+            "rmsnorm": cpu.dispatch_rmsnorm(x, gamma, 1e-5).tolist(),
+            "rope": cpu.dispatch_rope(q, 7, 4, 64, 10000.0, True).tolist(),
+            "cl3": cpu.dispatch_cl3_batch(cl_a, cl_b, op_code=0).tolist(),
+            "poincare": cpu.dispatch_poincare_batch(u, v, op_code=0).tolist(),
+            "pdist": cpu.dispatch_poincare_distance(u, v).tolist(),
+            "pga": cpu.dispatch_pga_transform(u, motor).tolist(),
+            "cga": cpu.dispatch_cga_transform(u, op_type=1, params=[2.5, 0.0, 0.0]).tolist(),
+        }
+
+        for backend in ("auto", "cuda", "vulkan"):
+            try:
+                ctx = vm.UniversalComputeContext.init(backend)
+            except ValueError:
+                continue
+            assert_vec_close(self, ctx.dispatch_vec_add(a, b).tolist(), ref["vec_add"], abs_tol=1e-5)
+            assert_vec_close(self, ctx.dispatch_silu_mul(gate, up).tolist(), ref["silu_mul"], abs_tol=1e-5)
+            assert_vec_close(self, ctx.dispatch_rmsnorm(x, gamma, 1e-5).tolist(), ref["rmsnorm"], abs_tol=1e-4)
+            assert_vec_close(self, ctx.dispatch_rope(q, 7, 4, 64, 10000.0, True).tolist(), ref["rope"], abs_tol=1e-5)
+            for row_act, row_ref in zip(ctx.dispatch_cl3_batch(cl_a, cl_b, op_code=0).tolist(), ref["cl3"]):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+            for row_act, row_ref in zip(ctx.dispatch_poincare_batch(u, v, op_code=0).tolist(), ref["poincare"]):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+            assert_vec_close(self, ctx.dispatch_poincare_distance(u, v).tolist(), ref["pdist"], abs_tol=1e-4)
+            for row_act, row_ref in zip(ctx.dispatch_pga_transform(u, motor).tolist(), ref["pga"]):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+            for row_act, row_ref in zip(ctx.dispatch_cga_transform(u, op_type=1, params=[2.5, 0.0, 0.0]).tolist(), ref["cga"]):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+
+            # New 4 Slang AOT batch kernels: Cl2, Quat/DualQuat, STA, Quant/Lattice
+            cl2_a = [[2.0, 1.0, -0.5, 0.25], [1.0, 0.0, 2.0, -1.0]]
+            cl2_b = [[0.5, -1.0, 1.5, 0.75], [2.0, 1.0, -0.5, 0.0]]
+            for row_act, row_ref in zip(
+                ctx.dispatch_cl2_batch(cl2_a, cl2_b, op_code=0).tolist(),
+                cpu.dispatch_cl2_batch(cl2_a, cl2_b, op_code=0).tolist(),
+            ):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+
+            qa = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]
+            qb = [[math.cos(0.4), 0.0, 0.0, math.sin(0.4)], [1.0, 0.0, 0.0, 0.0]]
+            for row_act, row_ref in zip(
+                ctx.dispatch_quat_batch(qa, qb, op_code=0).tolist(),
+                cpu.dispatch_quat_batch(qa, qb, op_code=0).tolist(),
+            ):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+
+            dq = [[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0], [1.0, 0.0, 0.0, 0.0, 0.0, -0.5, 0.25, 0.5]]
+            for row_act, row_ref in zip(
+                ctx.dispatch_quat_batch(qa, dq, op_code=2).tolist(),
+                cpu.dispatch_quat_batch(qa, dq, op_code=2).tolist(),
+            ):
+                assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+
+            sta_in = [[2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]]
+            for op in (0, 1):
+                for row_act, row_ref in zip(
+                    ctx.dispatch_sta_batch(sta_in, op_code=op).tolist(),
+                    cpu.dispatch_sta_batch(sta_in, op_code=op).tolist(),
+                ):
+                    assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+
+            ql_in = [[0.3, -0.7, 1.2, 0.9, -1.4, 0.25, 0.8, -0.1]]
+            for op in (0, 1, 2):
+                for row_act, row_ref in zip(
+                    ctx.dispatch_quant_lattice_batch(ql_in, op_code=op).tolist(),
+                    cpu.dispatch_quant_lattice_batch(ql_in, op_code=op).tolist(),
+                ):
+                    assert_vec_close(self, row_act, row_ref, abs_tol=1e-5)
+
+        text = vm.catalog(print_tree=False)
+        self.assertIn("dispatch_cl2_batch", text)
+        self.assertIn("dispatch_quant_lattice_batch", text)
+        gpu_only = vm.catalog(section="gpu", print_tree=False)
+        self.assertIn("UniversalComputeContext", gpu_only)
+        with self.assertRaises(ValueError):
+            vm.catalog(section="nonexistent", print_tree=False)
+
+    def test_gpu_domain_audit_module(self):
+        cases = vm.audit.list_audit_cases()
+        self.assertEqual(len(cases), 60)
+        all_cases = vm.audit.list_audit_cases(include_fuzz=True, include_contracts=True)
+        self.assertEqual(len(all_cases), 76)
+        report = vm.audit.run_gpu_audit(
+            backends="available",
+            reference="cpu",
+            include_fuzz=True,
+            n_random=64,
+            seed=42,
+            include_contracts=True,
+            soak_iters=16,
+            print_report=False,
+            strict=False,
+        )
+        self.assertTrue(report.passed, msg=report.format_table())
+        self.assertGreaterEqual(len(report.tested_backends), 1)
+        data = report.to_dict()
+        self.assertEqual(data["failed_checks"], 0)
+        diff = vm.audit.compare_audit_reports(data, report)
+        self.assertTrue(diff.passed, msg=diff.format_summary())
+
+    def test_persistent_device_buffer_chain_and_aliasing_guard(self):
+        for backend in ("cpu", "cuda"):
+            try:
+                ctx = vm.UniversalComputeContext.init(backend)
+            except ValueError:
+                continue
+            n = 128
+            gate = [math.sin(i * 0.05) * 2.0 for i in range(n)]
+            up = [math.cos(i * 0.07) * 1.5 for i in range(n)]
+            add = [math.sin(i * 0.11) for i in range(n)]
+            gamma = [1.0 + 0.1 * math.cos(i * 0.03) for i in range(n)]
+
+            g_d = ctx.upload(gate)
+            u_d = ctx.upload(up)
+            a_d = ctx.upload(add)
+            gm_d = ctx.upload(gamma)
+            o_d = ctx.alloc(n)
+            rn_d = ctx.alloc(n)
+
+            self.assertEqual(len(o_d), n)
+            self.assertEqual(o_d.is_on_gpu(), backend == "cuda")
+
+            ctx.dispatch_silu_mul_device(g_d, u_d, o_d, synchronize=False)
+            ctx.dispatch_vec_add_device(a_d, o_d, synchronize=False)
+            ctx.dispatch_rmsnorm_device(o_d, gm_d, rn_d, eps=1e-5, synchronize=True)
+
+            out_chain = rn_d.download().tolist()
+            ref_mid = ctx.dispatch_vec_add(ctx.dispatch_silu_mul(gate, up), add).tolist()
+            ref_out = ctx.dispatch_rmsnorm(ref_mid, gamma, 1e-5).tolist()
+            assert_vec_close(self, out_chain, ref_out, abs_tol=1e-5)
+
+            # Aliased output buffer must raise ValueError rather than deadlock
+            with self.assertRaises(ValueError):
+                ctx.dispatch_vec_add_device(o_d, o_d)
+            with self.assertRaises(ValueError):
+                ctx.dispatch_silu_mul_device(g_d, u_d, g_d)
+
+            # Cl3 persistent batch op
+            cl3_a = [[math.sin(i * 0.1 + k * 0.2) for k in range(8)] for i in range(16)]
+            cl3_b = [[math.cos(i * 0.1 + k * 0.3) for k in range(8)] for i in range(16)]
+            ca_d = ctx.upload([x for row in cl3_a for x in row])
+            cb_d = ctx.upload([x for row in cl3_b for x in row])
+            co_d = ctx.alloc(16 * 8)
+            ctx.dispatch_cl3_batch_device(ca_d, cb_d, co_d, op_code=0, synchronize=True)
+            cl3_ref = [x for row in ctx.dispatch_cl3_batch(cl3_a, cl3_b, op_code=0).tolist() for x in row]
+            assert_vec_close(self, co_d.download().tolist(), cl3_ref, abs_tol=1e-5)
+
+
 if __name__ == "__main__":
     unittest.main()

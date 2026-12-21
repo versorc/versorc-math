@@ -440,13 +440,23 @@ fn test_vulkan_irregular_batch_sizes_tail_masking() {
             }),
         );
 
-        for ((&f, &l), (&cf, &cl)) in res[0]
+        for (k, ((&f, &l), (&cf, &cl))) in res[0]
             .iter()
             .zip(res[size - 1].iter())
             .zip(cpu_first.coords.iter().zip(cpu_last.coords.iter()))
+            .enumerate()
         {
-            assert!((f - cf).abs() < EPSILON_F32);
-            assert!((l - cl).abs() < EPSILON_F32);
+            assert!(
+                (f - cf).abs() < EPSILON_F32,
+                "first mismatch size={size} blade={k}: gpu={f} vs cpu={cf}"
+            );
+            assert!(
+                (l - cl).abs() < EPSILON_F32,
+                "last mismatch size={size} blade={k}: gpu={l} vs cpu={cl} | gpu[-1]={:?} cpu[-1]={:?} gpu[-2]={:?}",
+                res[size - 1],
+                cpu_last.coords,
+                res.get(size.saturating_sub(2))
+            );
         }
     }
 }

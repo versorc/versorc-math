@@ -13,10 +13,8 @@ use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
 use crate::cga::{CgaCircle, CgaConformalMotor, CgaPoint, CgaSphere};
-#[cfg(feature = "vulkan")]
 use crate::gpu::shaders::CgaTransformPushConstants;
-#[cfg(feature = "vulkan")]
-use crate::gpu::vulkan::GpuComputeContext;
+use crate::gpu::universal::{probe_compute_devices, UniversalComputeContext};
 use crate::lattice::E8Lattice;
 use crate::multivector::{Cl2, Cl3};
 use crate::pga::{PgaLine, PgaMotor, PgaPlane, PgaPoint};
@@ -158,7 +156,11 @@ fn build_array_interface<T: BufferElement>(
     Ok(dict.unbind())
 }
 
-fn extract_f32_1d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+fn with_f32_slice_1d<R>(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+    f: impl FnOnce(&[f32]) -> PyResult<R>,
+) -> PyResult<R> {
     if let Ok(buf) = PyBuffer::<f32>::get(obj) {
         if buf.dimensions() != 1 {
             return Err(PyValueError::new_err(format!(
@@ -166,16 +168,23 @@ fn extract_f32_1d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> 
                 buf.dimensions()
             )));
         }
-        let len = buf.item_count();
-        let mut out = vec![0.0f32; len];
-        if let Some(slice) = buf.as_slice(py) {
-            for (dst, cell) in out.iter_mut().zip(slice.iter()) {
-                *dst = cell.get();
-            }
-        } else {
+        // Zero-copy borrow for C-contiguous PEP 3118 buffers while GIL is held and `f` never calls Python.
+        if let Some(cells) = buf.as_slice(py) {
+            const _: () = assert!(
+                std::mem::size_of::<pyo3::buffer::ReadOnlyCell<f32>>()
+                    == std::mem::size_of::<f32>()
+                    && std::mem::align_of::<pyo3::buffer::ReadOnlyCell<f32>>()
+                        == std::mem::align_of::<f32>()
+            );
+            let slice =
+                unsafe { std::slice::from_raw_parts(cells.as_ptr().cast::<f32>(), cells.len()) };
+            return f(slice);
+        }
+        let mut out = vec![0.0f32; buf.item_count()];
+        if !out.is_empty() {
             buf.copy_to_slice(py, &mut out)?;
         }
-        return Ok(out);
+        return f(&out);
     }
 
     // Reject incompatible PEP 3118 typed buffers explicitly rather than coercing via iteration.
@@ -187,10 +196,15 @@ fn extract_f32_1d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> 
         )));
     }
 
-    obj.extract::<Vec<f32>>()
+    let owned = obj.extract::<Vec<f32>>()?;
+    f(&owned)
 }
 
-fn extract_f32_2d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f32>, usize, usize)> {
+fn with_f32_slice_2d<R>(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+    f: impl FnOnce(&[f32], usize, usize) -> PyResult<R>,
+) -> PyResult<R> {
     if let Ok(buf) = PyBuffer::<f32>::get(obj) {
         let shape = buf.shape();
         if shape.len() != 2 {
@@ -203,11 +217,18 @@ fn extract_f32_2d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f32>,
         let total = rows
             .checked_mul(cols)
             .ok_or_else(|| PyValueError::new_err("2D buffer size overflow"))?;
+        if let Some(cells) = buf.as_slice(py) {
+            if cells.len() == total {
+                let slice =
+                    unsafe { std::slice::from_raw_parts(cells.as_ptr().cast::<f32>(), total) };
+                return f(slice, rows, cols);
+            }
+        }
         let mut out = vec![0.0f32; total];
         if !out.is_empty() {
             buf.copy_to_slice(py, &mut out)?;
         }
-        return Ok((out, rows, cols));
+        return f(&out, rows, cols);
     }
 
     if unsafe { ffi::PyObject_CheckBuffer(obj.as_ptr()) } == 1 {
@@ -233,7 +254,21 @@ fn extract_f32_2d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f32>,
         }
         flat.extend_from_slice(row);
     }
-    Ok((flat, rows, cols))
+    f(&flat, rows, cols)
+}
+
+#[inline]
+fn cast_fixed_chunks<const K: usize>(flat: &[f32], rows: usize) -> &[[f32; K]] {
+    debug_assert_eq!(flat.len(), rows * K);
+    unsafe { std::slice::from_raw_parts(flat.as_ptr().cast::<[f32; K]>(), rows) }
+}
+
+fn extract_f32_1d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+    with_f32_slice_1d(py, obj, |s| Ok(s.to_vec()))
+}
+
+fn extract_f32_2d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f32>, usize, usize)> {
+    with_f32_slice_2d(py, obj, |s, r, c| Ok((s.to_vec(), r, c)))
 }
 
 fn normalize_index(idx: isize, len: usize) -> PyResult<usize> {
@@ -2587,68 +2622,563 @@ pub fn project_to_d8(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<VersorBuf
 }
 
 // ============================================================================
-// PYO3 WRAPPER: VULKAN GPU COMPUTE CONTEXT
+// PYO3 WRAPPER: UNIVERSAL GPU/CPU COMPUTE CONTEXT (CUDA / VULKAN / CPU-SIMD)
 // ============================================================================
 
-#[cfg(feature = "vulkan")]
-fn extract_points_3d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<[f32; 3]>> {
-    let (flat, rows, cols) = extract_f32_2d(py, obj)?;
-    if cols != 3 {
-        return Err(PyValueError::new_err(format!(
-            "Expected [N, 3] float32 buffer, got shape [{}, {}]",
-            rows, cols
-        )));
-    }
-    Ok(flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+fn caps_to_pydict(
+    py: Python<'_>,
+    caps: &crate::gpu::universal::ComputeDeviceCapabilities,
+) -> PyResult<Py<PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("name", &caps.device_name)?;
+    dict.set_item("device_name", &caps.device_name)?;
+    dict.set_item("backend", caps.backend.to_string())?;
+    dict.set_item("device_index", caps.device_index)?;
+    dict.set_item("is_discrete", caps.is_discrete)?;
+    dict.set_item("supports_float64", caps.supports_float64)?;
+    dict.set_item(
+        "total_vram_mb",
+        (caps.total_vram_bytes as f64) / (1024.0 * 1024.0),
+    )?;
+    dict.set_item("memory_tier", caps.memory_tier.to_string())?;
+    dict.set_item("supports_rebar", caps.supports_rebar)?;
+    dict.set_item("is_unified_memory", caps.supports_unified_memory)?;
+    dict.set_item("supports_pinned_async", caps.supports_pinned_async)?;
+    dict.set_item("api_version", &caps.api_version)?;
+    dict.set_item("driver_version", 0u32)?;
+    Ok(dict.unbind())
 }
 
-#[cfg(feature = "vulkan")]
-fn extract_cl3_batch(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<[f32; 8]>> {
-    let (flat, rows, cols) = extract_f32_2d(py, obj)?;
-    if cols != 8 {
-        return Err(PyValueError::new_err(format!(
-            "Expected [N, 8] Cl3 batch buffer, got shape [{}, {}]",
-            rows, cols
-        )));
-    }
-    Ok(flat
-        .chunks_exact(8)
-        .map(|c| [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])
-        .collect())
+enum DeviceBufferStorage {
+    #[cfg(feature = "cuda")]
+    Cuda {
+        runtime: std::sync::Arc<UniversalComputeContext>,
+        buf: std::sync::Mutex<crate::gpu::universal::cuda::SmartCudaBuffer<f32>>,
+        len: usize,
+    },
+    Host {
+        data: std::sync::Mutex<Vec<f32>>,
+    },
 }
 
-#[cfg(feature = "vulkan")]
+/// Persistent float32 buffer for chained GPU/host dispatches without per-op H2D/D2H copies.
+/// Uses `SmartCudaBuffer` VRAM on CUDA contexts and host memory otherwise (`is_on_gpu() == False`).
+#[pyclass(name = "DeviceBufferF32")]
+pub struct PyDeviceBufferF32 {
+    storage: DeviceBufferStorage,
+}
+
+#[pymethods]
+impl PyDeviceBufferF32 {
+    fn __len__(&self) -> usize {
+        match &self.storage {
+            #[cfg(feature = "cuda")]
+            DeviceBufferStorage::Cuda { len, .. } => *len,
+            DeviceBufferStorage::Host { data } => data.lock().map(|d| d.len()).unwrap_or(0),
+        }
+    }
+
+    fn is_on_gpu(&self) -> bool {
+        match &self.storage {
+            #[cfg(feature = "cuda")]
+            DeviceBufferStorage::Cuda { .. } => true,
+            DeviceBufferStorage::Host { .. } => false,
+        }
+    }
+
+    fn backend_name(&self) -> &'static str {
+        match &self.storage {
+            #[cfg(feature = "cuda")]
+            DeviceBufferStorage::Cuda { .. } => "CUDA",
+            DeviceBufferStorage::Host { .. } => "CPU-SIMD (host buffer)",
+        }
+    }
+
+    fn download(&self) -> PyResult<VersorBufferF32> {
+        match &self.storage {
+            #[cfg(feature = "cuda")]
+            DeviceBufferStorage::Cuda { runtime, buf, len } => {
+                let UniversalComputeContext::Cuda(rt) = runtime.as_ref() else {
+                    return Err(PyValueError::new_err(
+                        "Invalid CUDA device buffer runtime state",
+                    ));
+                };
+                let mut guard = buf
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut out = vec![0.0f32; *len];
+                guard
+                    .download(&rt.stream, &mut out)
+                    .map_err(|e| PyValueError::new_err(format!("Device download failed: {}", e)))?;
+                Ok(VersorBufferF32::from_vec_1d(out))
+            }
+            DeviceBufferStorage::Host { data } => {
+                let guard = data
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                Ok(VersorBufferF32::from_vec_1d(guard.clone()))
+            }
+        }
+    }
+}
+
+fn check_no_alias(
+    a: &Bound<'_, PyDeviceBufferF32>,
+    b: &Bound<'_, PyDeviceBufferF32>,
+    label: &str,
+) -> PyResult<()> {
+    if a.as_ptr() == b.as_ptr() {
+        return Err(PyValueError::new_err(format!(
+            "Aliased DeviceBufferF32 arguments are not allowed ({})",
+            label
+        )));
+    }
+    Ok(())
+}
+
+fn dispatch_vec_add_with_ctx(
+    inner: &UniversalComputeContext,
+    a: &[f32],
+    b: &[f32],
+) -> PyResult<VersorBufferF32> {
+    let res = inner
+        .dispatch_vec_add(a, b)
+        .map_err(|e| PyValueError::new_err(format!("GPU vec_add failed: {}", e)))?;
+    Ok(VersorBufferF32::from_vec_1d(res))
+}
+
 #[pyclass(name = "GpuComputeContext")]
 pub struct PyGpuComputeContext {
-    inner: std::sync::Arc<GpuComputeContext>,
+    inner: std::sync::Arc<UniversalComputeContext>,
 }
 
-#[cfg(feature = "vulkan")]
 #[pymethods]
 impl PyGpuComputeContext {
     #[classmethod]
     fn probe_devices(_cls: &Bound<'_, PyType>, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
-        let gpus = GpuComputeContext::probe_devices()
-            .map_err(|e| PyValueError::new_err(format!("Vulkan probe failed: {}", e)))?;
+        let gpus = probe_compute_devices();
         let mut out = Vec::with_capacity(gpus.len());
-        for gpu in gpus {
-            let dict = PyDict::new(py);
-            dict.set_item("name", gpu.name)?;
-            dict.set_item("is_discrete", gpu.is_discrete)?;
-            dict.set_item("driver_version", gpu.driver_version)?;
-            dict.set_item("api_version", gpu.api_version)?;
-            out.push(dict.unbind());
+        for gpu in &gpus {
+            out.push(caps_to_pydict(py, gpu)?);
         }
         Ok(out)
     }
 
     #[classmethod]
-    fn init(_cls: &Bound<'_, PyType>) -> PyResult<Self> {
-        let ctx = GpuComputeContext::init_compute()
-            .map_err(|e| PyValueError::new_err(format!("Vulkan initialization failed: {}", e)))?;
+    #[pyo3(signature = (backend = "auto"))]
+    fn init(_cls: &Bound<'_, PyType>, backend: &str) -> PyResult<Self> {
+        let ctx = match backend.trim().to_ascii_lowercase().as_str() {
+            "auto" => UniversalComputeContext::init_auto(),
+            "prefer_vulkan" => UniversalComputeContext::init_prefer_vulkan(),
+            "cpu" | "cpu_fallback" | "cpu-simd" => UniversalComputeContext::init_cpu(),
+            #[cfg(feature = "cuda")]
+            "cuda" => UniversalComputeContext::init_cuda(0)
+                .map_err(|e| PyValueError::new_err(format!("CUDA initialization failed: {}", e)))?,
+            #[cfg(not(feature = "cuda"))]
+            "cuda" => {
+                return Err(PyValueError::new_err(
+                    "versorc-math was compiled without the 'cuda' feature",
+                ));
+            }
+            #[cfg(feature = "vulkan")]
+            "vulkan" => UniversalComputeContext::init_vulkan().map_err(|e| {
+                PyValueError::new_err(format!("Vulkan initialization failed: {}", e))
+            })?,
+            #[cfg(not(feature = "vulkan"))]
+            "vulkan" => {
+                return Err(PyValueError::new_err(
+                    "versorc-math was compiled without the 'vulkan' feature",
+                ));
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "Unknown backend '{}': expected 'auto', 'cuda', 'vulkan', 'prefer_vulkan', or 'cpu'",
+                    other
+                )));
+            }
+        };
         Ok(Self {
             inner: std::sync::Arc::new(ctx),
         })
+    }
+
+    fn backend_name(&self) -> String {
+        self.inner.backend().to_string()
+    }
+
+    fn is_gpu_active(&self) -> bool {
+        self.inner.is_gpu_active()
+    }
+
+    fn capabilities(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        caps_to_pydict(py, self.inner.capabilities())
+    }
+
+    /// Synchronize pending asynchronous device kernels (no-op on synchronous backends).
+    fn sync(&self) -> PyResult<()> {
+        match self.inner.as_ref() {
+            #[cfg(feature = "cuda")]
+            UniversalComputeContext::Cuda(rt) => rt
+                .synchronize()
+                .map_err(|e| PyValueError::new_err(format!("CUDA sync failed: {}", e))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Upload a 1D float32 buffer into a persistent `DeviceBufferF32` (VRAM on CUDA, host otherwise).
+    fn upload(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<PyDeviceBufferF32> {
+        with_f32_slice_1d(py, data, |slice| match self.inner.as_ref() {
+            #[cfg(feature = "cuda")]
+            UniversalComputeContext::Cuda(rt) => {
+                let mut dev = rt
+                    .alloc_smart::<f32>(slice.len().max(1))
+                    .map_err(|e| PyValueError::new_err(format!("Device alloc failed: {}", e)))?;
+                if !slice.is_empty() {
+                    dev.upload(&rt.stream, slice).map_err(|e| {
+                        PyValueError::new_err(format!("Device upload failed: {}", e))
+                    })?;
+                }
+                Ok(PyDeviceBufferF32 {
+                    storage: DeviceBufferStorage::Cuda {
+                        runtime: self.inner.clone(),
+                        buf: std::sync::Mutex::new(dev),
+                        len: slice.len(),
+                    },
+                })
+            }
+            _ => Ok(PyDeviceBufferF32 {
+                storage: DeviceBufferStorage::Host {
+                    data: std::sync::Mutex::new(slice.to_vec()),
+                },
+            }),
+        })
+    }
+
+    /// Allocate a zero-initialized persistent `DeviceBufferF32` of length `length`.
+    fn alloc(&self, length: usize) -> PyResult<PyDeviceBufferF32> {
+        match self.inner.as_ref() {
+            #[cfg(feature = "cuda")]
+            UniversalComputeContext::Cuda(rt) => {
+                let dev = rt
+                    .alloc_smart::<f32>(length.max(1))
+                    .map_err(|e| PyValueError::new_err(format!("Device alloc failed: {}", e)))?;
+                Ok(PyDeviceBufferF32 {
+                    storage: DeviceBufferStorage::Cuda {
+                        runtime: self.inner.clone(),
+                        buf: std::sync::Mutex::new(dev),
+                        len: length,
+                    },
+                })
+            }
+            _ => Ok(PyDeviceBufferF32 {
+                storage: DeviceBufferStorage::Host {
+                    data: std::sync::Mutex::new(vec![0.0f32; length]),
+                },
+            }),
+        }
+    }
+
+    /// Persistent device-resident `y += x` (zero H2D/D2H copy on CUDA contexts).
+    #[pyo3(signature = (x, y, synchronize = false))]
+    fn dispatch_vec_add_device(
+        &self,
+        x: &Bound<'_, PyDeviceBufferF32>,
+        y: &Bound<'_, PyDeviceBufferF32>,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(x, y, "x vs y")?;
+        let x_ref = x.borrow();
+        let y_ref = y.borrow();
+        let n = x_ref.__len__();
+        if y_ref.__len__() != n {
+            return Err(PyValueError::new_err(format!(
+                "DeviceBufferF32 length mismatch: {} vs {}",
+                n,
+                y_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(n)
+            .map_err(|_| PyValueError::new_err("Device buffer length exceeds u32"))?;
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &x_ref.storage, &y_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: xb, .. },
+                DeviceBufferStorage::Cuda { buf: yb, .. },
+            ) => {
+                let xg = xb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut yg = yb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_vec_add_device(&xg, &mut yg, _n_u32, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("vec_add_device failed: {}", e)))
+            }
+            (_, DeviceBufferStorage::Host { data: xd }, DeviceBufferStorage::Host { data: yd }) => {
+                let xg = xd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut yg = yd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                for (dst, &src) in yg.iter_mut().zip(xg.iter()) {
+                    *dst += src;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent device-resident `out = silu(gate) * up` (zero H2D/D2H copy on CUDA contexts).
+    #[pyo3(signature = (gate, up, out, synchronize = false))]
+    fn dispatch_silu_mul_device(
+        &self,
+        gate: &Bound<'_, PyDeviceBufferF32>,
+        up: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(gate, out, "gate vs out")?;
+        check_no_alias(up, out, "up vs out")?;
+        let g_ref = gate.borrow();
+        let u_ref = up.borrow();
+        let o_ref = out.borrow();
+        let n = g_ref.__len__();
+        if u_ref.__len__() != n || o_ref.__len__() != n {
+            return Err(PyValueError::new_err(format!(
+                "DeviceBufferF32 length mismatch: gate={}, up={}, out={}",
+                n,
+                u_ref.__len__(),
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(n)
+            .map_err(|_| PyValueError::new_err("Device buffer length exceeds u32"))?;
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &g_ref.storage,
+            &u_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: gb, .. },
+                DeviceBufferStorage::Cuda { buf: ub, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let gg = gb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let ug = ub
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_silu_mul_device(&gg, &ug, &mut og, _n_u32, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("silu_mul_device failed: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: gd },
+                DeviceBufferStorage::Host { data: ud },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let gg = gd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let ug = ud
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                crate::gpu::common::cpu_silu_mul_into(&gg, &ug, &mut og)
+                    .map_err(|e| PyValueError::new_err(format!("silu_mul_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent device-resident RMSNorm (zero H2D/D2H copy on CUDA contexts).
+    #[pyo3(signature = (x, gamma, out, eps = 1e-5, synchronize = false))]
+    fn dispatch_rmsnorm_device(
+        &self,
+        x: &Bound<'_, PyDeviceBufferF32>,
+        gamma: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        eps: f32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(x, out, "x vs out")?;
+        check_no_alias(gamma, out, "gamma vs out")?;
+        let x_ref = x.borrow();
+        let g_ref = gamma.borrow();
+        let o_ref = out.borrow();
+        let n = x_ref.__len__();
+        if g_ref.__len__() != n || o_ref.__len__() != n {
+            return Err(PyValueError::new_err(format!(
+                "DeviceBufferF32 length mismatch: x={}, gamma={}, out={}",
+                n,
+                g_ref.__len__(),
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(n)
+            .map_err(|_| PyValueError::new_err("Device buffer length exceeds u32"))?;
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &x_ref.storage,
+            &g_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: xb, .. },
+                DeviceBufferStorage::Cuda { buf: gb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let xg = xb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let gg = gb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_rmsnorm_device(&xg, &gg, &mut og, _n_u32, eps, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("rmsnorm_device failed: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: xd },
+                DeviceBufferStorage::Host { data: gd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let xg = xd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let gg = gd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                crate::gpu::common::cpu_rmsnorm_into(&xg, &gg, eps, &mut og)
+                    .map_err(|e| PyValueError::new_err(format!("rmsnorm_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent device-resident `Cl(3, 0)` batch op (`0..=12`) on flat `[N*8]` buffers.
+    #[pyo3(signature = (a, b, out, op_code = 0, synchronize = false))]
+    fn dispatch_cl3_batch_device(
+        &self,
+        a: &Bound<'_, PyDeviceBufferF32>,
+        b: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        op_code: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(a, out, "a vs out")?;
+        check_no_alias(b, out, "b vs out")?;
+        let a_ref = a.borrow();
+        let b_ref = b.borrow();
+        let o_ref = out.borrow();
+        let len_a = a_ref.__len__();
+        if !len_a.is_multiple_of(8) || o_ref.__len__() != len_a {
+            return Err(PyValueError::new_err(format!(
+                "Cl3 device buffers must match length divisible by 8 (a={}, out={})",
+                len_a,
+                o_ref.__len__()
+            )));
+        }
+        let _n_u32 = u32::try_from(len_a / 8)
+            .map_err(|_| PyValueError::new_err("Cl3 device batch exceeds u32"))?;
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &a_ref.storage,
+            &b_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ab, .. },
+                DeviceBufferStorage::Cuda { buf: bb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let bg = bb
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_cl3_batch_device(&ag, &bg, op_code, &mut og, _n_u32, _sync)
+                    .map_err(|e| PyValueError::new_err(format!("cl3_batch_device failed: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: ad },
+                DeviceBufferStorage::Host { data: bd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let ag = ad
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let bg = bd
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let rows = len_a / 8;
+                let a_mv = cast_fixed_chunks::<8>(&ag, rows);
+                let b_mv = if (8..=12).contains(&op_code) {
+                    &[][..]
+                } else {
+                    if bg.len() != len_a {
+                        return Err(PyValueError::new_err(format!(
+                            "Binary Cl3 device op requires b.len() == a.len() ({} vs {})",
+                            bg.len(),
+                            len_a
+                        )));
+                    }
+                    cast_fixed_chunks::<8>(&bg, rows)
+                };
+                let o_mv = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 8]>(), rows)
+                };
+                crate::gpu::common::cpu_cl3_batch_into(a_mv, b_mv, op_code, o_mv)
+                    .map_err(|e| PyValueError::new_err(format!("cl3_batch_device failed: {}", e)))
+            }
+            #[cfg(feature = "cuda")]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
     }
 
     fn dispatch_vec_add(
@@ -2657,13 +3187,9 @@ impl PyGpuComputeContext {
         a: &Bound<'_, PyAny>,
         b: &Bound<'_, PyAny>,
     ) -> PyResult<VersorBufferF32> {
-        let sa = extract_f32_1d(py, a)?;
-        let sb = extract_f32_1d(py, b)?;
-        let res = self
-            .inner
-            .dispatch_vec_add(&sa, &sb)
-            .map_err(|e| PyValueError::new_err(format!("GPU vec_add failed: {}", e)))?;
-        Ok(VersorBufferF32::from_vec_1d(res))
+        with_f32_slice_1d(py, a, |sa| {
+            with_f32_slice_1d(py, b, |sb| dispatch_vec_add_with_ctx(&self.inner, sa, sb))
+        })
     }
 
     fn dispatch_silu_mul(
@@ -2672,13 +3198,15 @@ impl PyGpuComputeContext {
         gate: &Bound<'_, PyAny>,
         up: &Bound<'_, PyAny>,
     ) -> PyResult<VersorBufferF32> {
-        let sg = extract_f32_1d(py, gate)?;
-        let su = extract_f32_1d(py, up)?;
-        let res = self
-            .inner
-            .dispatch_silu_mul(&sg, &su)
-            .map_err(|e| PyValueError::new_err(format!("GPU silu_mul failed: {}", e)))?;
-        Ok(VersorBufferF32::from_vec_1d(res))
+        with_f32_slice_1d(py, gate, |sg| {
+            with_f32_slice_1d(py, up, |su| {
+                let res = self
+                    .inner
+                    .dispatch_silu_mul(sg, su)
+                    .map_err(|e| PyValueError::new_err(format!("GPU silu_mul failed: {}", e)))?;
+                Ok(VersorBufferF32::from_vec_1d(res))
+            })
+        })
     }
 
     fn dispatch_rmsnorm(
@@ -2688,13 +3216,15 @@ impl PyGpuComputeContext {
         gamma: &Bound<'_, PyAny>,
         eps: f32,
     ) -> PyResult<VersorBufferF32> {
-        let sx = extract_f32_1d(py, x)?;
-        let sg = extract_f32_1d(py, gamma)?;
-        let res = self
-            .inner
-            .dispatch_rmsnorm(&sx, &sg, eps)
-            .map_err(|e| PyValueError::new_err(format!("GPU rmsnorm failed: {}", e)))?;
-        Ok(VersorBufferF32::from_vec_1d(res))
+        with_f32_slice_1d(py, x, |sx| {
+            with_f32_slice_1d(py, gamma, |sg| {
+                let res = self
+                    .inner
+                    .dispatch_rmsnorm(sx, sg, eps)
+                    .map_err(|e| PyValueError::new_err(format!("GPU rmsnorm failed: {}", e)))?;
+                Ok(VersorBufferF32::from_vec_1d(res))
+            })
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2708,7 +3238,7 @@ impl PyGpuComputeContext {
         rope_theta: f32,
         is_neox: bool,
     ) -> PyResult<VersorBufferF32> {
-        let mut data = extract_f32_1d(py, q)?;
+        let mut data = with_f32_slice_1d(py, q, |s| Ok(s.to_vec()))?;
         self.inner
             .dispatch_rope(&mut data, pos, n_heads, head_dim, rope_theta, is_neox)
             .map_err(|e| PyValueError::new_err(format!("GPU rope failed: {}", e)))?;
@@ -2724,21 +3254,38 @@ impl PyGpuComputeContext {
         b: Option<&Bound<'_, PyAny>>,
         op_code: u32,
     ) -> PyResult<VersorBufferF32> {
-        let a_pts = extract_cl3_batch(py, a)?;
-        let b_pts = match b {
-            Some(b_obj) => extract_cl3_batch(py, b_obj)?,
-            None => Vec::new(),
-        };
-        let res = self
-            .inner
-            .dispatch_cl3_batch(&a_pts, &b_pts, op_code)
-            .map_err(|e| PyValueError::new_err(format!("GPU cl3_batch failed: {}", e)))?;
-        let rows = res.len();
-        let mut flat = Vec::with_capacity(rows * 8);
-        for mv in res {
-            flat.extend_from_slice(&mv);
-        }
-        VersorBufferF32::from_vec_2d(flat, rows, 8)
+        with_f32_slice_2d(py, a, |a_flat, rows, cols| {
+            if cols != 8 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 8] Cl3 batch buffer, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            let a_pts = cast_fixed_chunks::<8>(a_flat, rows);
+            let run = |b_pts: &[[f32; 8]]| -> PyResult<VersorBufferF32> {
+                let res = self
+                    .inner
+                    .dispatch_cl3_batch(a_pts, b_pts, op_code)
+                    .map_err(|e| PyValueError::new_err(format!("GPU cl3_batch failed: {}", e)))?;
+                let mut flat = Vec::with_capacity(rows * 8);
+                for mv in res {
+                    flat.extend_from_slice(&mv);
+                }
+                VersorBufferF32::from_vec_2d(flat, rows, 8)
+            };
+            match b {
+                Some(b_obj) => with_f32_slice_2d(py, b_obj, |b_flat, br, bc| {
+                    if bc != 8 {
+                        return Err(PyValueError::new_err(format!(
+                            "Expected [N, 8] Cl3 batch buffer, got shape [{}, {}]",
+                            br, bc
+                        )));
+                    }
+                    run(cast_fixed_chunks::<8>(b_flat, br))
+                }),
+                None => run(&[]),
+            }
+        })
     }
 
     /// Dispatches Poincare/Hyperbolic batch operations (`0=Mobius Add`, `1=Geodesic Distance`,
@@ -2753,21 +3300,40 @@ impl PyGpuComputeContext {
         sphere_center: [f32; 3],
         sphere_radius: f32,
     ) -> PyResult<VersorBufferF32> {
-        let u_pts = extract_points_3d(py, u)?;
-        let v_pts = match v {
-            Some(v_obj) => extract_points_3d(py, v_obj)?,
-            None => Vec::new(),
-        };
-        let res = self
-            .inner
-            .dispatch_poincare_batch(&u_pts, &v_pts, op_code, sphere_center, sphere_radius)
-            .map_err(|e| PyValueError::new_err(format!("GPU poincare_batch failed: {}", e)))?;
-        let rows = res.len();
-        let mut flat = Vec::with_capacity(rows * 3);
-        for pt in res {
-            flat.extend_from_slice(&pt);
-        }
-        VersorBufferF32::from_vec_2d(flat, rows, 3)
+        with_f32_slice_2d(py, u, |u_flat, rows, cols| {
+            if cols != 3 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 3] float32 buffer, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            let u_pts = cast_fixed_chunks::<3>(u_flat, rows);
+            let run = |v_pts: &[[f32; 3]]| -> PyResult<VersorBufferF32> {
+                let res = self
+                    .inner
+                    .dispatch_poincare_batch(u_pts, v_pts, op_code, sphere_center, sphere_radius)
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("GPU poincare_batch failed: {}", e))
+                    })?;
+                let mut flat = Vec::with_capacity(rows * 3);
+                for pt in res {
+                    flat.extend_from_slice(&pt);
+                }
+                VersorBufferF32::from_vec_2d(flat, rows, 3)
+            };
+            match v {
+                Some(v_obj) => with_f32_slice_2d(py, v_obj, |v_flat, vr, vc| {
+                    if vc != 3 {
+                        return Err(PyValueError::new_err(format!(
+                            "Expected [N, 3] float32 buffer, got shape [{}, {}]",
+                            vr, vc
+                        )));
+                    }
+                    run(cast_fixed_chunks::<3>(v_flat, vr))
+                }),
+                None => run(&[]),
+            }
+        })
     }
 
     /// Dispatches Poincare geodesic distances over `[N, 3]` batches and returns `[N]` `VersorBufferF32`.
@@ -2777,13 +3343,32 @@ impl PyGpuComputeContext {
         u: &Bound<'_, PyAny>,
         v: &Bound<'_, PyAny>,
     ) -> PyResult<VersorBufferF32> {
-        let u_pts = extract_points_3d(py, u)?;
-        let v_pts = extract_points_3d(py, v)?;
-        let res = self
-            .inner
-            .dispatch_poincare_distance(&u_pts, &v_pts)
-            .map_err(|e| PyValueError::new_err(format!("GPU poincare_distance failed: {}", e)))?;
-        Ok(VersorBufferF32::from_vec_1d(res))
+        with_f32_slice_2d(py, u, |u_flat, ur, uc| {
+            if uc != 3 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 3] float32 buffer, got shape [{}, {}]",
+                    ur, uc
+                )));
+            }
+            with_f32_slice_2d(py, v, |v_flat, vr, vc| {
+                if vc != 3 {
+                    return Err(PyValueError::new_err(format!(
+                        "Expected [N, 3] float32 buffer, got shape [{}, {}]",
+                        vr, vc
+                    )));
+                }
+                let res = self
+                    .inner
+                    .dispatch_poincare_distance(
+                        cast_fixed_chunks::<3>(u_flat, ur),
+                        cast_fixed_chunks::<3>(v_flat, vr),
+                    )
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("GPU poincare_distance failed: {}", e))
+                    })?;
+                Ok(VersorBufferF32::from_vec_1d(res))
+            })
+        })
     }
 
     /// Dispatches 3D PGA rigid motor transformation over an `[N, 3]` point batch in GPU VRAM.
@@ -2793,17 +3378,23 @@ impl PyGpuComputeContext {
         points: &Bound<'_, PyAny>,
         motor: &PyPgaMotor,
     ) -> PyResult<VersorBufferF32> {
-        let pts = extract_points_3d(py, points)?;
-        let res = self
-            .inner
-            .dispatch_pga_transform(&pts, &motor.inner)
-            .map_err(|e| PyValueError::new_err(format!("GPU pga_transform failed: {}", e)))?;
-        let rows = res.len();
-        let mut flat = Vec::with_capacity(rows * 3);
-        for pt in res {
-            flat.extend_from_slice(&pt);
-        }
-        VersorBufferF32::from_vec_2d(flat, rows, 3)
+        with_f32_slice_2d(py, points, |flat, rows, cols| {
+            if cols != 3 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 3] float32 buffer, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            let res = self
+                .inner
+                .dispatch_pga_transform(cast_fixed_chunks::<3>(flat, rows), &motor.inner)
+                .map_err(|e| PyValueError::new_err(format!("GPU pga_transform failed: {}", e)))?;
+            let mut out = Vec::with_capacity(rows * 3);
+            for pt in res {
+                out.extend_from_slice(&pt);
+            }
+            VersorBufferF32::from_vec_2d(out, rows, 3)
+        })
     }
 
     /// Dispatches 3D CGA conformal transformations over an `[N, 3]` batch in GPU VRAM.
@@ -2818,32 +3409,167 @@ impl PyGpuComputeContext {
         sphere_radius: f32,
         params: [f32; 3],
     ) -> PyResult<VersorBufferF32> {
-        let pts = extract_points_3d(py, points)?;
-        let n_u32 = u32::try_from(pts.len())
-            .map_err(|_| PyValueError::new_err("Point batch exceeds u32 dispatch limit"))?;
-        let pc = match op_type {
-            0 => {
-                CgaTransformPushConstants::spherical_inversion(n_u32, sphere_center, sphere_radius)
-            }
-            1 => CgaTransformPushConstants::dilation(n_u32, params[0]),
-            2 => CgaTransformPushConstants::translation(n_u32, params),
-            _ => {
+        with_f32_slice_2d(py, points, |flat, rows, cols| {
+            if cols != 3 {
                 return Err(PyValueError::new_err(format!(
-                    "Invalid CGA op_type {}: expected 0 (inversion), 1 (dilation), or 2 (translation)",
-                    op_type
+                    "Expected [N, 3] float32 buffer, got shape [{}, {}]",
+                    rows, cols
                 )));
             }
-        };
-        let res = self
-            .inner
-            .dispatch_cga_transform(&pts, &pc)
-            .map_err(|e| PyValueError::new_err(format!("GPU cga_transform failed: {}", e)))?;
-        let rows = res.len();
-        let mut flat = Vec::with_capacity(rows * 3);
-        for pt in res {
-            flat.extend_from_slice(&pt);
-        }
-        VersorBufferF32::from_vec_2d(flat, rows, 3)
+            let n_u32 = u32::try_from(rows)
+                .map_err(|_| PyValueError::new_err("Point batch exceeds u32 dispatch limit"))?;
+            let pc = match op_type {
+                0 => CgaTransformPushConstants::spherical_inversion(
+                    n_u32,
+                    sphere_center,
+                    sphere_radius,
+                ),
+                1 => CgaTransformPushConstants::dilation(n_u32, params[0]),
+                2 => CgaTransformPushConstants::translation(n_u32, params),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid CGA op_type {}: expected 0 (inversion), 1 (dilation), or 2 (translation)",
+                        op_type
+                    )));
+                }
+            };
+            let res = self
+                .inner
+                .dispatch_cga_transform(cast_fixed_chunks::<3>(flat, rows), &pc)
+                .map_err(|e| PyValueError::new_err(format!("GPU cga_transform failed: {}", e)))?;
+            let mut out = Vec::with_capacity(rows * 3);
+            for pt in res {
+                out.extend_from_slice(&pt);
+            }
+            VersorBufferF32::from_vec_2d(out, rows, 3)
+        })
+    }
+
+    /// Dispatches batch `Cl(2, 0)` planar multivector operators (`0=gp, 1=wedge, 2=dual, 3=reverse, 4=inverse`) on `[N, 4]`.
+    #[pyo3(signature = (a, b = None, op_code = 0))]
+    fn dispatch_cl2_batch(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: Option<&Bound<'_, PyAny>>,
+        op_code: u32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_2d(py, a, |a_flat, rows, cols| {
+            if cols != 4 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 4] Cl2 batch buffer, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            let a_pts = cast_fixed_chunks::<4>(a_flat, rows);
+            let run = |b_pts: &[[f32; 4]]| -> PyResult<VersorBufferF32> {
+                let res = self
+                    .inner
+                    .dispatch_cl2_batch(a_pts, b_pts, op_code)
+                    .map_err(|e| PyValueError::new_err(format!("cl2_batch failed: {}", e)))?;
+                let mut flat = Vec::with_capacity(rows * 4);
+                for v in res {
+                    flat.extend_from_slice(&v);
+                }
+                VersorBufferF32::from_vec_2d(flat, rows, 4)
+            };
+            match b {
+                Some(b_obj) => with_f32_slice_2d(py, b_obj, |b_flat, br, bc| {
+                    if bc != 4 {
+                        return Err(PyValueError::new_err(format!(
+                            "Expected [N, 4] Cl2 b buffer, got shape [{}, {}]",
+                            br, bc
+                        )));
+                    }
+                    run(cast_fixed_chunks::<4>(b_flat, br))
+                }),
+                None => run(&[]),
+            }
+        })
+    }
+
+    /// Dispatches batch Quaternion / DualQuaternion ops (`0=rotate vec3, 1=quat mul, 2=dual_quat transform`).
+    #[pyo3(signature = (a, b, op_code = 0))]
+    fn dispatch_quat_batch(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        op_code: u32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_2d(py, a, |a_flat, rows, cols| {
+            if cols != 4 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 4] input buffer a, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            with_f32_slice_2d(py, b, |b_flat, _, _| {
+                let res = self
+                    .inner
+                    .dispatch_quat_batch(cast_fixed_chunks::<4>(a_flat, rows), b_flat, op_code)
+                    .map_err(|e| PyValueError::new_err(format!("quat_batch failed: {}", e)))?;
+                let mut flat = Vec::with_capacity(rows * 4);
+                for v in res {
+                    flat.extend_from_slice(&v);
+                }
+                VersorBufferF32::from_vec_2d(flat, rows, 4)
+            })
+        })
+    }
+
+    /// Dispatches batch Spacetime Algebra `Cl(1, 3)` ops (`0=interval_sq, 1=bilinear_covariants`) on `[N, 8]`.
+    #[pyo3(signature = (input, op_code = 0))]
+    fn dispatch_sta_batch(
+        &self,
+        py: Python<'_>,
+        input: &Bound<'_, PyAny>,
+        op_code: u32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_2d(py, input, |in_flat, rows, cols| {
+            if cols != 8 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 8] STA batch buffer, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            let res = self
+                .inner
+                .dispatch_sta_batch(cast_fixed_chunks::<8>(in_flat, rows), op_code)
+                .map_err(|e| PyValueError::new_err(format!("sta_batch failed: {}", e)))?;
+            let mut flat = Vec::with_capacity(rows * 8);
+            for v in res {
+                flat.extend_from_slice(&v);
+            }
+            VersorBufferF32::from_vec_2d(flat, rows, 8)
+        })
+    }
+
+    /// Dispatches batch E8/D8 lattice projections and 8-pt FWHT (`0=E8, 1=D8, 2=FWHT8`) on `[N, 8]`.
+    #[pyo3(signature = (input, op_code = 0))]
+    fn dispatch_quant_lattice_batch(
+        &self,
+        py: Python<'_>,
+        input: &Bound<'_, PyAny>,
+        op_code: u32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_2d(py, input, |in_flat, rows, cols| {
+            if cols != 8 {
+                return Err(PyValueError::new_err(format!(
+                    "Expected [N, 8] quant/lattice batch buffer, got shape [{}, {}]",
+                    rows, cols
+                )));
+            }
+            let res = self
+                .inner
+                .dispatch_quant_lattice_batch(cast_fixed_chunks::<8>(in_flat, rows), op_code)
+                .map_err(|e| PyValueError::new_err(format!("quant_lattice_batch failed: {}", e)))?;
+            let mut flat = Vec::with_capacity(rows * 8);
+            for v in res {
+                flat.extend_from_slice(&v);
+            }
+            VersorBufferF32::from_vec_2d(flat, rows, 8)
+        })
     }
 }
 
@@ -2876,8 +3602,9 @@ pub fn _versorc_math(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_lloyd_max_3bit_centroids, m)?)?;
     m.add_function(wrap_pyfunction!(fwht, m)?)?;
 
-    #[cfg(feature = "vulkan")]
     m.add_class::<PyGpuComputeContext>()?;
+    m.add_class::<PyDeviceBufferF32>()?;
+    m.add("UniversalComputeContext", m.getattr("GpuComputeContext")?)?;
 
     Ok(())
 }

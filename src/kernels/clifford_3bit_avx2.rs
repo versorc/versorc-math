@@ -96,7 +96,7 @@ pub fn dot_clifford_3bit_word_avx2(word: Clifford3BitWord64, x: &[f32; 16]) -> f
 /// Safe runtime-dispatched dot product for a single 16-weight word against 16 activations.
 ///
 /// Uses AVX2 + FMA when supported by the host CPU and falls back cleanly to scalar arithmetic
-/// on non-AVX2 hosts (such as Intel Bay Trail / Celeron N2830, ARM, or WASM).
+/// on non-AVX2 hosts (such as legacy x86-64 CPUs without AVX2, ARM, or WASM).
 #[inline]
 pub fn dot_clifford_3bit_word_auto(word: Clifford3BitWord64, x: &[f32; 16]) -> f32 {
     #[cfg(target_arch = "x86_64")]
@@ -159,7 +159,7 @@ pub fn dot_clifford_3bit_cache_line_avx2(line: &Clifford3BitCacheLine64, x: &[f3
 /// Safe runtime-dispatched dot product for an entire 64-byte cache line (128 weights).
 ///
 /// Uses AVX2 + FMA when supported by the host CPU and falls back cleanly to scalar arithmetic
-/// on non-AVX2 hosts (such as Intel Bay Trail / Celeron N2830, ARM, or WASM).
+/// on non-AVX2 hosts (such as legacy x86-64 CPUs without AVX2, ARM, or WASM).
 #[inline]
 pub fn dot_clifford_3bit_cache_line_auto(line: &Clifford3BitCacheLine64, x: &[f32; 128]) -> f32 {
     #[cfg(target_arch = "x86_64")]

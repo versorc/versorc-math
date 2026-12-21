@@ -11,7 +11,7 @@
 
 During initial risk auditing, a naive scalar loop for 3-bit unpacking took **10,829 µs**, performing 5.59× slower than `VrcAsym64` (1,934 µs) due to the ALU instruction overhead of serial bit-shifts and scalar conversions.
 
-To eliminate this bottleneck and ensure 3-bit geometric quantization dominates in silicon, the specialized [`src/kernels/`](../src/kernels/) module was engineered according to three Data-Oriented Design (DOD) principles:
+To eliminate this bottleneck for 3-bit geometric quantization, the specialized [`src/kernels/`](../src/kernels/) module was designed according to three Data-Oriented Design (DOD) principles:
 1. **Parallel SIMD Extraction**: Unpack 8 3-bit codes simultaneously in a single 256-bit AVX2 register without scalar branching.
 2. **Single-Cycle Centroid Reconstruction via `vpermps`**: Map the 8 combinatorial states $\{-c_3 \dots +c_3\}$ directly into a 256-bit register table, eliminating sign-magnitude conditional branches and runtime conversions.
 3. **Fused Multiply-Add (FMA) with Hoisted Scaling**: Accumulate dot products directly across vector registers and apply the BF16 block scale once per 16 weights.

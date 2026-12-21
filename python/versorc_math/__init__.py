@@ -29,14 +29,24 @@ from ._versorc_math import (
     project_to_d8,
     get_lloyd_max_3bit_centroids,
     fwht,
+    GpuComputeContext,
+    UniversalComputeContext,
+    DeviceBufferF32,
 )
 
-try:
-    from ._versorc_math import GpuComputeContext
-except ImportError:
-    GpuComputeContext = None
-
 from . import ganja
+from .catalog import catalog
+
+
+def __getattr__(name: str):
+    # Lazy submodule import avoids runpy RuntimeWarning on `python -m versorc_math.audit`.
+    if name == "audit":
+        import importlib
+
+        mod = importlib.import_module(".audit", __name__)
+        globals()["audit"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "Cl3",
@@ -65,7 +75,11 @@ __all__ = [
     "get_lloyd_max_3bit_centroids",
     "fwht",
     "GpuComputeContext",
+    "UniversalComputeContext",
+    "DeviceBufferF32",
     "ganja",
+    "catalog",
+    "audit",
 ]
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"

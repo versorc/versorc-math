@@ -1,10 +1,9 @@
 // ============================================================================
-// VERSORC-MATH: VULKAN & SPIR-V COMPUTE SHADERS FOR GEOMETRIC OPERATIONS
+// VERSORC-MATH: SLANG AOT (VULKAN SPIR-V & CUDA PTX) COMPUTE SHADERS
 // License: Apache-2.0
 //
-// Precompiled SPIR-V 1.3+ (Vulkan 1.1 target) bytecode for GPU-accelerated versor,
-// Clifford, conformal, hyperbolic, and dense compute operations. Can be embedded
-// directly by any Vulkan runtime or external compute pipeline.
+// Precompiled SPIR-V 1.3+ (Vulkan 1.1 target) and PTX (SM 7.5+ / NVRTC fallback)
+// bytecode generated from unified Slang sources in `shaders/slang/*.slang`.
 // ============================================================================
 
 pub const ROPE_SPV: &[u8] = include_bytes!("../../shaders/rope.spv");
@@ -16,6 +15,41 @@ pub const CGA_TRANSFORM_SPV: &[u8] = include_bytes!("../../shaders/cga_transform
 pub const GA_CL3_BATCH_SPV: &[u8] = include_bytes!("../../shaders/ga_cl3_batch.spv");
 pub const POINCARE_MOBIUS_BATCH_SPV: &[u8] =
     include_bytes!("../../shaders/poincare_mobius_batch.spv");
+pub const CL2_BATCH_SPV: &[u8] = include_bytes!("../../shaders/cl2_batch.spv");
+pub const QUAT_BATCH_SPV: &[u8] = include_bytes!("../../shaders/quat_batch.spv");
+pub const STA_BATCH_SPV: &[u8] = include_bytes!("../../shaders/sta_batch.spv");
+pub const QUANT_LATTICE_BATCH_SPV: &[u8] = include_bytes!("../../shaders/quant_lattice_batch.spv");
+
+pub const SLANG_CUDA_PRELUDE_CUH: &str = include_str!("../../shaders/ptx/slang_cuda_prelude.cuh");
+
+pub const ROPE_PTX: &str = include_str!("../../shaders/ptx/rope.ptx");
+pub const SILU_MUL_PTX: &str = include_str!("../../shaders/ptx/silu_mul.ptx");
+pub const RMSNORM_PTX: &str = include_str!("../../shaders/ptx/rmsnorm.ptx");
+pub const VEC_ADD_PTX: &str = include_str!("../../shaders/ptx/vec_add.ptx");
+pub const PGA_TRANSFORM_PTX: &str = include_str!("../../shaders/ptx/pga_transform.ptx");
+pub const CGA_TRANSFORM_PTX: &str = include_str!("../../shaders/ptx/cga_transform.ptx");
+pub const GA_CL3_BATCH_PTX: &str = include_str!("../../shaders/ptx/ga_cl3_batch.ptx");
+pub const POINCARE_MOBIUS_BATCH_PTX: &str =
+    include_str!("../../shaders/ptx/poincare_mobius_batch.ptx");
+pub const CL2_BATCH_PTX: &str = include_str!("../../shaders/ptx/cl2_batch.ptx");
+pub const QUAT_BATCH_PTX: &str = include_str!("../../shaders/ptx/quat_batch.ptx");
+pub const STA_BATCH_PTX: &str = include_str!("../../shaders/ptx/sta_batch.ptx");
+pub const QUANT_LATTICE_BATCH_PTX: &str = include_str!("../../shaders/ptx/quant_lattice_batch.ptx");
+
+pub const ROPE_CUDA_CU: &str = include_str!("../../shaders/ptx/rope.kernel.cu");
+pub const SILU_MUL_CUDA_CU: &str = include_str!("../../shaders/ptx/silu_mul.kernel.cu");
+pub const RMSNORM_CUDA_CU: &str = include_str!("../../shaders/ptx/rmsnorm.kernel.cu");
+pub const VEC_ADD_CUDA_CU: &str = include_str!("../../shaders/ptx/vec_add.kernel.cu");
+pub const PGA_TRANSFORM_CUDA_CU: &str = include_str!("../../shaders/ptx/pga_transform.kernel.cu");
+pub const CGA_TRANSFORM_CUDA_CU: &str = include_str!("../../shaders/ptx/cga_transform.kernel.cu");
+pub const GA_CL3_BATCH_CUDA_CU: &str = include_str!("../../shaders/ptx/ga_cl3_batch.kernel.cu");
+pub const POINCARE_MOBIUS_BATCH_CUDA_CU: &str =
+    include_str!("../../shaders/ptx/poincare_mobius_batch.kernel.cu");
+pub const CL2_BATCH_CUDA_CU: &str = include_str!("../../shaders/ptx/cl2_batch.kernel.cu");
+pub const QUAT_BATCH_CUDA_CU: &str = include_str!("../../shaders/ptx/quat_batch.kernel.cu");
+pub const STA_BATCH_CUDA_CU: &str = include_str!("../../shaders/ptx/sta_batch.kernel.cu");
+pub const QUANT_LATTICE_BATCH_CUDA_CU: &str =
+    include_str!("../../shaders/ptx/quant_lattice_batch.kernel.cu");
 
 /// Push constant payload for Planar Spinor Bank (RoPE) compute shader.
 #[repr(C)]
@@ -278,4 +312,121 @@ impl PoincareBatchPushConstants {
             _pad1: 0,
         }
     }
+}
+
+/// Push constant payload for Cl(2, 0) planar multivector batch operations (`0..=4`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct Cl2BatchPushConstants {
+    pub num_elements: u32,
+    pub op_code: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+impl Cl2BatchPushConstants {
+    pub fn new(num_elements: u32, op_code: u32) -> Self {
+        Self {
+            num_elements,
+            op_code,
+            _pad0: 0,
+            _pad1: 0,
+        }
+    }
+}
+
+/// Push constant payload for Quaternion / DualQuaternion batch operations (`0..=2`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct QuatBatchPushConstants {
+    pub num_elements: u32,
+    pub op_code: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+impl QuatBatchPushConstants {
+    pub fn new(num_elements: u32, op_code: u32) -> Self {
+        Self {
+            num_elements,
+            op_code,
+            _pad0: 0,
+            _pad1: 0,
+        }
+    }
+}
+
+/// Push constant payload for Spacetime Algebra Cl(1, 3) batch operations (`0..=1`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct StaBatchPushConstants {
+    pub num_elements: u32,
+    pub op_code: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+impl StaBatchPushConstants {
+    pub fn new(num_elements: u32, op_code: u32) -> Self {
+        Self {
+            num_elements,
+            op_code,
+            _pad0: 0,
+            _pad1: 0,
+        }
+    }
+}
+
+/// Push constant payload for E8/D8 lattice projection and 8-pt FWHT batch operations (`0..=2`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct QuantLatticeBatchPushConstants {
+    pub num_elements: u32,
+    pub op_code: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+impl QuantLatticeBatchPushConstants {
+    pub fn new(num_elements: u32, op_code: u32) -> Self {
+        Self {
+            num_elements,
+            op_code,
+            _pad0: 0,
+            _pad1: 0,
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
+mod cuda_device_repr_impls {
+    use super::*;
+    use cudarc::driver::DeviceRepr;
+
+    macro_rules! impl_device_repr {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                unsafe impl DeviceRepr for $ty {}
+            )+
+        };
+    }
+
+    impl_device_repr!(
+        RopePushConstants,
+        SiluMulPushConstants,
+        RmsNormPushConstants,
+        VecAddPushConstants,
+        PgaTransformPushConstants,
+        CgaTransformPushConstants,
+        GaCl3BatchPushConstants,
+        PoincareBatchPushConstants,
+        Cl2BatchPushConstants,
+        QuatBatchPushConstants,
+        StaBatchPushConstants,
+        QuantLatticeBatchPushConstants,
+    );
 }

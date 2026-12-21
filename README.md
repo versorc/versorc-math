@@ -16,7 +16,7 @@
 └───────────────────────────────────────────────────────┘
 ```
 
-# VERSORC-MATH: High-Performance Clifford Geometric Algebra & Versor Engine
+# VERSORC-MATH: Clifford Geometric Algebra & Versor Engine
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Crates.io](https://img.shields.io/crates/v/versorc-math.svg?color=orange&label=crates.io)](https://crates.io/crates/versorc-math)
@@ -28,17 +28,17 @@
 [![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/versorc/versorc-math/pulls)
 
-**VERSORC-MATH** is a low-level **Clifford Geometric Algebra (GA)**, **64-Byte DOP Versor Kernel (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, **Linear-Scaling Quantum Chemistry (`Cl3Rotor`, `CgaSphere64`, $O(N)$ BCSR SP2)**, and **Geometric Quantization** engine written in pure Rust with zero required runtime dependencies. It provides **PyO3** native Python bindings with zero-copy PEP 3118 buffer interoperability (compatible with external tools such as `numpy` and JSON schemas for `ganja.js` without bundling them) and optional hardware **Vulkan compute shaders**.
+**VERSORC-MATH** is a low-level **Clifford Geometric Algebra (GA)**, **64-Byte DOP Versor Kernel (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, **Linear-Scaling Quantum Chemistry (`Cl3Rotor`, `CgaSphere64`, $O(N)$ BCSR SP2)**, and **Geometric Quantization** engine written in pure Rust with zero required runtime dependencies. It provides **PyO3** native Python bindings with zero-copy PEP 3118 buffer interoperability (compatible with external tools such as `numpy` and JSON schemas for `ganja.js` without bundling them) and an additive **Universal GPU (`Slang AOT` -> Vulkan SPIR-V + CUDA PTX/NVRTC + CPU SIMD fallback)** layer.
 
 Released under the **Apache License 2.0**.
 
-### Architecture & Live Verification (`v0.2.1`)
+### Architecture & Live Verification (`v0.2.2`)
 
 | 1. Mathematical Milestones | 2. Hardware Orchestration | 3. Empirical Verification |
 | :---: | :---: | :---: |
 | ![Mathematical Milestones](examples/plots/07_v0_2_1_math_milestones.png) | ![Hardware Orchestration](examples/plots/08_v0_2_1_hardware_orchestration.png) | ![Empirical Verification](examples/plots/09_v0_2_1_empirical_verification.png) |
 
-Reproduce all five `v0.2.1` pillars locally in under 5 seconds (zero GPU or external data required):
+Reproduce the core verification pillars locally in under 5 seconds (zero GPU or external data required):
 
 ```bash
 cargo run --release --example release_showcase
@@ -59,7 +59,7 @@ cargo test --release --test test_sp2_audit -- --nocapture
 7. [Linear-Scaling Quantum Chemistry & Rotor Basis (`rotor_basis`, `CgaSphere64`, `sp2`)](#linear-scaling-quantum-chemistry--rotor-basis-rotor_basis-cgasphere64-sp2)
 8. [Integrating `versorc-math` as a Low-Level Mathematical Backend](#integrating-versorc-math-as-a-low-level-mathematical-backend)
 9. [Hardware & Microarchitectural Benchmarks](#hardware--microarchitectural-benchmarks)
-10. [Vulkan Compute Shaders](#vulkan-compute-shaders)
+10. [Universal GPU Compute Shaders](#universal-gpu-compute-shaders-slang-aot-cuda--vulkan--cpu-fallback)
 11. [Verification Scope & Domain Boundaries](#verification-scope--domain-boundaries)
 12. [Collaboration & Contact](#collaboration--contact)
 13. [Citation](#citation)
@@ -257,10 +257,10 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-versorc-math = "0.2.1"
+versorc-math = "0.2.2"
 
 # Optional features:
-# versorc-math = { version = "0.2.1", features = ["vulkan", "python", "bytemuck", "serde", "audit"] }
+# versorc-math = { version = "0.2.2", features = ["gpu-universal", "python", "bytemuck", "serde", "audit"] }
 ```
 
 Basic Rust example:
@@ -284,7 +284,7 @@ fn main() {
 }
 ```
 
-### 2. Python Integration (Zero Forced Dependencies)
+### 2. Python Integration (`versorc-math`, 31 Exported Symbols)
 
 Install via pip:
 
@@ -292,30 +292,60 @@ Install via pip:
 pip install versorc-math
 ```
 
-Or build from source with Maturin:
+Or build from source with Maturin (`pyproject.toml` enables `["python", "gpu-universal"]` by default; pass `--no-default-features --features python` for a pure-CPU wheel):
 
 ```bash
-maturin develop --release --features python
+maturin develop --release
 ```
 
-Pure Python example (no external runtime dependencies required; PEP 3118 compatible with `numpy.asarray(...)`):
+#### Python API Surface (`versorc_math.__all__`)
+
+| Domain | Exported Symbols | Execution Backend (`v0.2.2`) |
+| :--- | :--- | :--- |
+| **Euclidean & Planar GA** | `Cl3`, `Cl2` | CPU (`dispatch_cl3_batch`, `dispatch_cl2_batch` on GPU/CPU) |
+| **Projective GA (PGA 3D)** | `PgaMotor`, `PgaPoint`, `PgaPlane`, `PgaLine`, `Quaternion`, `DualQuaternion` | CPU (`dispatch_pga_transform`, `dispatch_quat_batch` on GPU/CPU) |
+| **Conformal GA (CGA 3D)** | `CgaPoint`, `CgaSphere`, `CgaCircle`, `CgaConformalMotor` | CPU (`dispatch_cga_transform` on GPU/CPU) |
+| **Spacetime & Hyperbolic** | `StaVector`, `StaSpinor`, `PoincarePoint`, `CayleyKleinSpace` | CPU (`dispatch_sta_batch`, `dispatch_poincare_*` on GPU/CPU) |
+| **Quantization & Lattices** | `DyadicWalshVersor`, `Clifford3BitTensor`, `get_e8_roots`, `project_to_e8`, `project_to_d8`, `get_lloyd_max_3bit_centroids`, `fwht` | CPU (`dispatch_quant_lattice_batch` for E8/D8/FWHT8 on GPU/CPU) |
+| **Zero-Copy Buffers, Viz, Catalog & Audit** | `VersorBufferF32`, `VersorBufferI32`, `DeviceBufferF32`, `ganja` (`GanjaScene`, `to_ganja_json`, `to_ganja_payload`), `catalog`, `audit` (`run_gpu_audit`, `list_audit_cases`) | PEP 3118 zero-copy / persistent VRAM / 76-case audit |
+| **Universal GPU / CPU Dispatch** | `UniversalComputeContext` (alias: `GpuComputeContext`) | **CUDA (PTX/NVRTC) / Vulkan (SPIR-V) / CPU-SIMD** |
+
+Pure Python example (zero forced runtime dependencies; PEP 3118 compatible with `numpy.asarray(...)`):
 
 ```python
-from versorc_math import Cl3, StaSpinor
+import versorc_math as vm
+from versorc_math import Cl3, PgaMotor, StaSpinor, UniversalComputeContext
 
-# 3D Euclidean Cl(3, 0)
-e1, e2, e3 = Cl3.e1(), Cl3.e2(), Cl3.e3()
-e12 = e1 ^ e2
-dual = e12.dual()
-
-# Invertible multivector
+# 1. Euclidean Cl(3, 0), PGA motor & Dirac spinor
+e1, e2 = Cl3.e1(), Cl3.e2()
+dual = (e1 ^ e2).dual()
 mv = Cl3.from_scalar(2.0) + Cl3.from_vector(1.0, -1.0, 3.0)
 inv_mv = mv.inverse()
-
-# Relativistic Dirac Spinor (Lounesto Class 2)
+motor = PgaMotor(translation=[1.0, 2.0, 3.0], rotation_axis=[0.0, 0.0, 1.0], angle_rad=0.5)
 psi = StaSpinor(scalar=1.0, pseudoscalar=0.0)
 print("Spinor Class:", psi.lounesto_class())
+
+# 2. Lattice quantization & Walsh-Hadamard transform (CPU)
+e8 = vm.project_to_e8([0.3, -0.7, 1.2, 0.9, -1.4, 0.25, 0.8, -0.1])
+h8 = vm.fwht([1.0, -2.0, 3.0, 4.0, -5.0, 6.0, -7.0, 8.0])
+
+# 3. Universal Compute Context: auto-selects CUDA -> Vulkan -> CPU-SIMD
+#    Also accepts: "cuda", "vulkan", "prefer_vulkan", "cpu"
+ctx = UniversalComputeContext.init("auto")
+print("Backend:", ctx.backend_name(), "GPU active:", ctx.is_gpu_active())
+print("Devices:", UniversalComputeContext.probe_devices())
+
+vec_sum = ctx.dispatch_vec_add([1.0, 2.0, 3.0, 4.0], [10.0, 20.0, 30.0, 40.0]).tolist()
+pts_out = ctx.dispatch_pga_transform([[1.0, 0.0, 0.0]], motor).tolist()
+p_dist = ctx.dispatch_poincare_distance([[0.0, 0.0, 0.0]], [[0.6, 0.0, 0.0]]).tolist()
 ```
+
+Available `UniversalComputeContext` / `GpuComputeContext` methods:
+- Discovery & selection: `probe_devices()`, `init(backend="auto")`, `backend_name()`, `is_gpu_active()`, `capabilities()`, `sync()`
+- One-shot dispatchers (all 13 run on CUDA, Vulkan, or CPU fallback with zero-copy borrowing for C-contiguous PEP 3118 `float32` inputs): `dispatch_vec_add`, `dispatch_silu_mul`, `dispatch_rmsnorm`, `dispatch_rope`, `dispatch_cl3_batch`, `dispatch_cl2_batch`, `dispatch_poincare_batch`, `dispatch_poincare_distance`, `dispatch_pga_transform`, `dispatch_cga_transform`, `dispatch_quat_batch`, `dispatch_sta_batch`, `dispatch_quant_lattice_batch`
+- Persistent device-resident pipeline (`DeviceBufferF32`, CUDA VRAM via `SmartCudaBuffer`, host fallback otherwise with `is_on_gpu() == False`): `upload(data)`, `alloc(length)`, `download()`, `dispatch_vec_add_device`, `dispatch_silu_mul_device`, `dispatch_rmsnorm_device`, `dispatch_cl3_batch_device`
+- Static Python API tree: `vm.catalog()` or `vm.catalog(section="gpu")` (prints usage snippets, parameters, backends, and concise English descriptions).
+- Parameterized GPU domain audit: `vm.audit.run_gpu_audit(backends="available", reference="cpu", seed=42, n_random=64)` or `python -m versorc_math.audit --backends all --save-baseline base.json` (12 Slang AOT kernels x 5 mathematical oracles + 12 seeded fuzz checks + invalid-arg/`NaN`/`Inf`/strided-NumPy/repeatability soak + JSON regression diff; Rust mirror under `--features audit`).
 
 ---
 
@@ -338,14 +368,14 @@ Reproduce on your own hardware via `cargo test --release --test precision_audit 
 
 | Evaluation Front | Silicon Class / Profile | Measured `VrcLine64` (Q2.30 + SWAR) | Measured IEEE 754 / Industrial Baseline | Relative Ratio |
 | :--- | :--- | :---: | :---: | :---: |
-| **Precision & Dynamic Range** | Architecture-independent (`proptest` + `precision_audit`) | `2.99e-10` (~31.6 eff. bits); exact at $2^{\pm 2000}$ | `f32`: `3.99e-8` (~24.6 bits); `f32`/`f64` overflow/underflow at $2^{\pm 2000}$ | **`67×`** lower mul err vs `f32` |
-| **3D Norm Drift ($10^6$ steps)** | Unrenormalized $SO(3)$ rotors (`glam` baseline) | `2.80e-4` (unrenorm) · `4.29e-7` (+ int Newton/4096, $10^5$ steps) | `glam::Quat` (`f32`): `1.48e-2` ($10^6$) / `1.93e-3` ($10^5$) · `DQuat`: `4.99e-11` | **`53×`–`4,500×`** lower drift vs `f32` |
+| **Precision & Dynamic Range** | Architecture-independent (`proptest` + `precision_audit`) | `2.990e-10` (~31.6 eff. bits); exact at $2^{\pm 2000}$ | `f32`: `3.985e-8` (~24.6 bits); `f32`/`f64` overflow/underflow at $2^{\pm 2000}$ | **`67.2×`** lower mul err vs `f32` |
+| **3D Norm Drift ($10^6$ steps)** | Unrenormalized $SO(3)$ rotors (`glam` / `nalgebra` controls) | `2.798e-4` (unrenorm) · `4.289e-7` (+ int Newton/4096, $10^5$ steps) | `glam::Quat` (`f32`): `1.483e-2` ($10^6$) / `1.931e-3` ($10^5$) · `nalgebra::Quat` (`f32`): `1.480e-2` ($10^6$) · `glam::DQuat` (`f64`): `4.989e-11` | **`53×`–`4,500×`** lower drift vs `f32` |
 | **L1 Cache Cost (Callgrind)** | 64-byte L1 line (`4,096` blocks = `32,768` ops) | `8,194 D1mr` / `4,097 D1mw` (`8.0 B/elem`, `0 B` pad) | `wide::f64x4x2 + blades`: `12,291 D1mr` / `6,146 D1mw` (`96 B/blk`) | **`-33%` L1 misses** (theoretical min.) |
 | **CPU ALU — 8 Blades** | `x86-64 AVX2` (`Criterion`) | `7.52 ns/blk` (`1.065 Gelem/s`) | `wide::f64x4x2`: `10.05 ns` (`796 Melem/s`) · `wide::f32x8`: `6.64 ns` (`1.205 Gelem/s`) | **`1.34×`** vs `f64x4x2` (`0.88×` `f32x8`) |
 | **CPU ALU — 8× 3D Rotors** | `x86-64 AVX2` (`Criterion`) | `45.43 ns/blk` (`176.1 Melem/s`, `328.7k Ir`) | `glam::DQuat`: `64.00 ns` (`125.0 Melem/s`) · `glam::Quat`: `25.13 ns` · `nalgebra::Mat4`: `151.89 ns` | **`1.41×`** vs `DQuat` · **`3.34×`** vs `Mat4` |
 | **CPU DRAM Roofline (`96 MB`)** | Memory-bandwidth bound (`Criterion`) | `6.36 ms` (`14.74 GiB/s`) | `wide::f64x4x2`: `9.73 ms` (`9.64 GiB/s`) · `wide::f32x8`: `6.74 ms` (`13.91 GiB/s`) | **`1.53×`** vs `f64x4x2` · **`1.06×`** vs `f32x8` |
-| **GPU VRAM Bandwidth** | Consumer-class Vulkan GPU (`1:64` FP64, `4M` rotors) | `1.961 ms` (`16 B/rot`, `157–177 GB/s` peak BW) | `FP64`: `3.907 ms` (`32 B/rot`) · `FP32`: `1.964 ms` (`16 B/rot`) | **`1.99×`** vs `FP64` · **`1.00×`** vs `FP32` |
-| **GPU ALU Compute (512 iters)** | Consumer-class Vulkan GPU (`1:64` FP64, `2.15G` ops) | `117.79 ms` (`18.23 G-(rot+sand)/s`, err `1.16e-4`) | `FP64`: `806.92 ms` (`2.66 G/s`) · `FP32`: `19.79 ms` (`108.5 G/s`, err `2.26e-3`) | **`6.85×`** vs `FP64` (`~20×` lower err vs `FP32`) |
+| **GPU VRAM Bandwidth** | Discrete Vulkan GPU (`1:64` FP64:FP32 ratio, `4M` rotors) | `1.961 ms` (`16 B/rot`, `157–177 GB/s` peak BW) | `FP64`: `3.907 ms` (`32 B/rot`) · `FP32`: `1.964 ms` (`16 B/rot`) | **`1.99×`** vs `FP64` · **`1.00×`** vs `FP32` |
+| **GPU ALU Compute (512 iters)** | Discrete Vulkan GPU (`1:64` FP64:FP32 ratio, `2.15G` ops) | `117.79 ms` (`18.23 G-(rot+sand)/s`, err `1.16e-4`) | `FP64`: `806.92 ms` (`2.66 G/s`) · `FP32`: `19.79 ms` (`108.5 G/s`, err `2.26e-3`) | **`6.85×`** vs `FP64` (`~20×` lower err vs `FP32`) |
 | **Dense Local Block Add (`VrcBlock64`)** | `x86-64 AVX2` (`64 B`, 14× `i32` shared scale) | `8.58 ns/blk` (`1.631 Gelem/s`, `4.57 B/elem`) | `f64x14`: `18.29 ns` (`112 B`) · `f32x14`: `13.82 ns` (`56 B`) | **`2.13×`** vs `f64x14` · **`1.61×`** vs `f32x14` |
 | **Exact Global Reduction (`VrcQuire64`)** | `64 B` 448-bit super-accumulator (`1,024` elems, `1e18`) | `4.101 µs` (`249.7 Melem/s`, bit-exact associative) | `f64` Kahan: `3.851 µs` (fails at `1e18`/`1e20`) · `f64` naive: `0.921 µs` (fails) | **`~1.0×` Kahan speed**, exact at `1e20` |
 | **Extended Operator Catalog (`22+` ops)** | `vrc_line64_ops.rs` (`abs`, `div`, `sqrt`, `log2`, `exp2`, `sin_cos`, `tanh`) | `abs` SWAR: `4.71 ns` (`1.70 Gelem/s`); err `2.3e-10`–`1.2e-8` | `f64x8` `abs`: `6.85 ns`; `f32` err `2.0e-8`–`2.5e-7` | **`1.45×`** on `abs`; **`5×–128×`** lower err vs `f32` |
@@ -353,7 +383,7 @@ Reproduce on your own hardware via `cargo test --release --test precision_audit 
 
 ### When to Use the 64-Byte DOP Family vs. IEEE 754
 
-- **Use `VrcLine64` / `VrcUnitBlade64` / `VrcRotor3DBatch8`** for memory-bandwidth-bound geometric simulations, long $SO(3)$ rotor/versor chains where `f32` drifts and `f64` doubles memory pressure, consumer GPU compute kernels where `FP64` is hardware-throttled (`1:32` / `1:64`), extreme multiplicative chains ($2^{\pm 32767}$ without `log`/`exp`), and bit-exact deterministic lockstep or branchless cryptographic/lattice pipelines.
+- **Use `VrcLine64` / `VrcUnitBlade64` / `VrcRotor3DBatch8`** for memory-bandwidth-bound geometric simulations, long $SO(3)$ rotor/versor chains where `f32` drifts and `f64` doubles memory pressure, discrete GPU compute kernels where `FP64` throughput is hardware-throttled (`1:32` / `1:64`), extreme multiplicative chains ($2^{\pm 32767}$ without `log`/`exp`), and bit-exact deterministic lockstep or branchless cryptographic/lattice pipelines.
 - **Use `VrcBlock64`** for dense local additions sharing a block exponent (`2.13×` faster than `f64x14`), and **`VrcQuire64`** for globally associative, cancellation-proof reductions (`sum`, `dot`, Kahan/Rump) where even `f64` loses digits.
 - **Use IEEE 754 (`f32` / `f64`)** for isolated per-lane arbitrary-exponent additions (`add_arbitrary_scale_slow`, `86.71 ns/blk`) or hardware-dedicated scalar transcendentals (`vsqrtpd`, `libm`) when bit-exact cross-platform integer determinism and extended $2^{\pm 32767}$ range are not required.
 
@@ -379,10 +409,10 @@ In addition to fixed-point DOP kernels and LLM quantization, `versorc-math` prov
 
 | Target Ecosystem | Integration Path | Key Primitive / ABI |
 | :--- | :--- | :--- |
-| **Rust Crates & Engines** | `versorc-math = "0.2.1"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `BcsrBlockMatrix`) |
+| **Rust Crates & Engines** | `versorc-math = "0.2.2"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `BcsrBlockMatrix`) |
 | **C / C++ / Simulators** | Shared/static library (`cdylib` / `staticlib`) + `cbindgen` | `VrcLine64`, `VrcRotor3DBatch8`, `VrcVec3Batch8` are `#[repr(C)]` (`align(64)`) for zero-copy FFI |
 | **Python / NumPy / PyTorch** | Native wheel via `pip install versorc-math` (PyO3 + Maturin) | Zero-copy PEP 3118 `VersorBufferF32` compatible with `numpy.asarray(...)` |
-| **Vulkan / GPU Pipelines** | `features = ["vulkan"]` or embedded SPIR-V binaries | Precompiled `.spv` compute kernels + `ash` dispatchers |
+| **Universal GPU Pipelines** | `features = ["gpu-universal"]` (or `"cuda"` / `"vulkan"`) | Single-source `.slang` AOT (`SPIR-V` + `PTX` + NVRTC fallback) with `UniversalComputeContext` & `SmartCudaBuffer` |
 
 Minimal hybrid Rust backend example (entering from `f32`, running Q2.30 AVX2 in the hot loop, exiting to `f32`):
 
@@ -420,14 +450,14 @@ Because $\mathbf{H}_D \mathbf{H}_D^T = \mathbf{I}$, inner products are strictly 
 
 ### Silicon Benchmark (1408 × 2048 Expert Projection Layer)
 
-Single-threaded `--release` evaluation on `x86_64` AVX2 (`AMD Ryzen 7 170`, 50-iteration mean latency per 2,883,584-weight MoE projection):
+Single-threaded `--release` evaluation on `x86_64` AVX2 (8-core / 16-thread CPU, AVX2 + FMA; 50-iteration mean latency per 2,883,584-weight MoE projection, via `cargo test --release --test test_risk_audit_silicon -- --nocapture`):
 
 | Representation | Precision | Footprint | Latency | Throughput | Speedup vs FP32 | Cosine vs FP32 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Dense FP32** | 32-bit | 11.00 MiB | 2735.6 µs | 2.11 GFLOPS | 1.00× (baseline) | 1.00000 |
-| **VrcAsym64** | 4.50 bpw | 1.55 MiB | 2137.9 µs | 2.70 GFLOPS | 1.28× | 0.99929 |
-| **Clifford 3-Bit (Scalar)** | 4.00 bpw | 1.38 MiB | 10980.5 µs | 0.53 GFLOPS | 0.25× (ALU bound) | 0.99620 |
-| **Clifford 3-Bit (AVX2 `vpermps`)** | 4.00 bpw | 1.38 MiB | **418.2 µs** | **13.79 GFLOPS** | **6.54×** (`26.26×` vs Scalar) | **0.99620** |
+| **Dense FP32** | 32-bit | 11.00 MiB | 1807.6 µs | 3.19 GFLOPS | 1.00× (baseline) | 1.00000 |
+| **VrcAsym64** | 4.50 bpw | 1.55 MiB | 1308.2 µs | 4.41 GFLOPS | 1.38× | 0.99929 |
+| **Clifford 3-Bit (Scalar)** | 4.00 bpw | 1.38 MiB | 1844.2 µs | 3.13 GFLOPS | 0.98× | 0.99620 |
+| **Clifford 3-Bit (AVX2 `vpermps`)** | 4.00 bpw | 1.38 MiB | 279.9 µs | 20.61 GFLOPS | 6.46× (`6.59×` vs Scalar) | 0.99620 |
 
 Run benchmarks locally in release mode:
 ```bash
@@ -437,17 +467,62 @@ cargo test --release --test test_quantization_static_benchmark -- --nocapture
 
 ---
 
-## Vulkan Compute Shaders
+## Universal GPU Compute Shaders (`Slang AOT`: CUDA + Vulkan + CPU Fallback)
 
-`versorc-math` embeds precompiled SPIR-V compute shaders via `include_bytes!`:
-- `pga_transform.spv`: Rigid tensor point transformation $p' = M p M^\sim$ on arbitrary batches in GPU VRAM.
-- `cga_transform.spv`: Conformal transformations (spherical inversions, dilations, translations).
-- `ga_cl3_batch.spv`, `poincare_mobius_batch.spv`: Batched $\mathcal{Cl}(3,0)$ geometric product and Poincaré ball Möbius additions.
-- `rope.spv`, `silu_mul.spv`, `rmsnorm.spv`, `vec_add.spv`: High-performance Transformer building blocks.
+`versorc-math` maintains all 12 compute kernels as single-source Slang modules under `shaders/slang/`, compiled ahead-of-time via `shaders/slang/compile_all.sh` and embedded directly in Rust with `include_bytes!` / `include_str!` (zero `libslang.so` runtime dependency; legacy `.comp`/`.glsl` sources are archived in `shaders/legacy_glsl/`):
 
-Verify Vulkan integration on your GPU:
+- **SPIR-V (`shaders/*.spv`, validated against Vulkan 1.1):** Vulkan 1.1+ capable discrete and integrated GPUs on Linux and Windows, and macOS via MoltenVK (`VK_KHR_portability_enumeration` / `VK_KHR_portability_subset` enabled dynamically when advertised).
+- **CUDA PTX (`shaders/ptx/*.ptx`) + NVRTC fallback (`shaders/ptx/*.kernel.cu` + `slang_cuda_prelude.cuh`):** CUDA-capable GPUs (SM 7.5+) via `cudarc` `dynamic-loading`, with `SmartCudaBuffer` adaptive memory management and automatic NVRTC compilation when a host CUDA driver is older than the embedded PTX version.
+- **CPU SIMD Fallback (`ComputeBackendKind::CpuFallback`):** Automatic fallback when no GPU backend is available.
+
+Embedded kernels:
+- `pga_transform`: Rigid tensor point transformation $p' = M p M^\sim$ on arbitrary batches.
+- `cga_transform`: Conformal transformations (spherical inversions, dilations, translations).
+- `ga_cl3_batch`, `cl2_batch`, `poincare_mobius_batch`: Batched $\mathcal{Cl}(3,0)$ (`0..=12`), planar $\mathcal{Cl}(2,0)$ (`0..=4`), and Poincaré ball Möbius / geodesic ops (`0..=5`).
+- `quat_batch`, `sta_batch`, `quant_lattice_batch`: Batched Quaternion/DualQuaternion transforms, Spacetime Algebra $\mathcal{Cl}(1,3)$ Minkowski intervals & Dirac bilinear covariants, Conway–Sloane $E_8$/$D_8$ lattice projections, and 8-pt FWHT.
+- `rope`, `silu_mul`, `rmsnorm`, `vec_add`: Transformer primitive kernels.
+
+### Measured CPU vs. GPU vs. Industrial Reference (`numpy.float64`, v0.2.2)
+
+Per-call median latency (5 warmup, 15 timed iterations, including host-to-device and device-to-host copies on Python `UniversalComputeContext.dispatch_*`) measured on an 8-core / 16-thread `x86_64` CPU (`AVX2`/`FMA`), a discrete GPU supporting Vulkan 1.4 (`6.0 GiB` VRAM, PCIe ReBAR), and the same discrete GPU via CUDA (`SM 8.9`, `5.7 GiB` allocatable VRAM, pinned async DMA), compared against `numpy.float64`:
+
+| Kernel (Batch Size) | CPU (`ms`) | Vulkan (`ms`) | CUDA (`ms`) | `numpy.float64` (`ms`) | VK/CPU | CU/CPU | Max Rel Err vs `f64` (VK) | Max Rel Err vs `f64` (CU) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `vec_add` (`N=65,536`) | 0.022 | 0.182 | 0.153 | 0.015 | 0.12× | 0.15× | `0.00e+00` | `0.00e+00` |
+| `silu_mul` (`N=65,536`) | 4.193 | 0.170 | 0.143 | 0.291 | 24.68× | 29.30× | `1.97e-07` | `1.62e-07` |
+| `rmsnorm` (`D=4,096`) | 0.004 | 0.046 | 0.039 | 0.013 | 0.10× | 0.11× | `1.24e-07` | `1.73e-07` |
+| `rope` NeoX (`64×64`) | 0.004 | 0.039 | 0.024 | 0.020 | 0.11× | 0.19× | `1.93e-05` | `1.27e-06` |
+| `cl3_batch` gp (`N=65,536`) | 16.475 | 4.568 | 4.022 | 9.644 | 3.61× | 4.10× | `5.65e-07` | `5.29e-07` |
+| `cl2_batch` inv (`N=65,536`) | 1.340 | 0.970 | 0.646 | 0.673 | 1.38× | 2.07× | `8.87e-08` | `9.26e-08` |
+| `pga_transform` (`N=65,536`) | 0.308 | 0.492 | 0.537 | 1.285 | 0.63× | 0.57× | `6.92e-07` | `6.92e-07` |
+| `cga_transform` inv (`N=65,536`) | 0.297 | 0.597 | 0.539 | 2.607 | 0.50× | 0.55× | `3.09e-07` | `2.86e-07` |
+| `quat_batch` dq (`N=65,536`) | 1.120 | 1.010 | 0.771 | 3.298 | 1.11× | 1.45× | `1.70e-06` | `1.86e-06` |
+| `poincare_dist` (`N=65,536`) | 2.724 | 0.480 | 0.506 | 3.850 | 5.67× | 5.38× | `3.41e-06` | `3.42e-06` |
+| `sta_batch` cov (`N=65,536`) | 0.546 | 1.349 | 0.957 | 3.921 | 0.41× | 0.57× | `1.65e-06` | `1.21e-06` |
+| `quant_fwht8` (`N=65,536`) | 1.198 | 1.484 | 1.213 | 3.199 | 0.81× | 0.99× | `1.13e-06` | `1.13e-06` |
+
+*Notes on measured trade-offs:* Compute-bound kernels (`silu_mul` where the CPU fallback uses scalar `exp`, `poincare_dist`, `cl3_batch`, `cl2_batch`, `quat_batch`) show net per-call GPU speedups (`1.11×`–`29.30×` vs CPU) at `N=65,536`. Small or transfer-bound dispatches are faster on CPU for single unchained Python calls because per-call PCIe/host-copy overhead dominates.
+
+At `N=524,288` after replacing per-call input copies with zero-copy PEP 3118 borrowing (`with_f32_slice_*` / `cast_fixed_chunks`) and exposing persistent VRAM buffers (`DeviceBufferF32`, 5 warmup, 15 median iterations, same hardware specifications):
+
+| Operation (`N=524,288`) | CPU (`ms`) | Vulkan 1-shot (`ms`) | CUDA 1-shot (`ms`) | CUDA VRAM `DeviceBufferF32` (`ms`) | `numpy.float32` (`ms`) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `vec_add` | 0.071 | — | 0.769 | **0.018** | 0.053 |
+| `silu_mul` | — | — | — | **0.018** | — |
+| `cl3_batch` gp | 113.011 | 10.386 | 7.966 | **0.282** | 92.877 |
+| `cga_transform` inv | **3.447** | 6.531 | 4.550 | — | 15.812 |
+| `poincare_dist` | 21.431 | 4.721 | **3.189** | — | 26.436 |
+| `sta_batch` cov | **4.225** | 7.953 | 6.054 | — | 47.433 |
+| `silu_mul -> vec_add -> rmsnorm` (3 ops, 0 copies) | — | — | — | 1.310 | — |
+
+*(Single-workgroup 128-thread `rmsnorm` accounts for ~1.27 ms of the `N=524,288` 3-op chain; `DeviceBufferF32` uses `SmartCudaBuffer` VRAM on CUDA with `vram_delta_bytes = 0` across 256 iterations in `test_gpu_audit`, and falls back to host memory on CPU/Vulkan with `is_on_gpu() == False`. All GPU kernels stay within `1.93e-05` max relative error — `<= 3.42e-06` for 11 of 12 kernels — against `numpy.float64`.)*
+
+Verify universal GPU parity (`CPU == Vulkan .spv == CUDA .ptx` + NVRTC fallback) and hardened audits:
 ```bash
-cargo test --features vulkan --test test_vulkan_compute -- --nocapture
+cargo test --features gpu-universal --test test_universal_gpu -- --nocapture
+cargo test --release --features audit,gpu-universal --test test_gpu_audit -- --nocapture
+cargo test --features vulkan --test test_vulkan_ga_complete_operators -- --nocapture
+python -m versorc_math.audit --backends all --reference cpu
 ```
 
 ---
@@ -456,7 +531,7 @@ cargo test --features vulkan --test test_vulkan_compute -- --nocapture
 
 To maintain strict scientific transparency, `versorc-math` distinguishes explicitly between mathematical regimes that are empirically verified today and boundary regimes that remain outside current standalone test coverage:
 
-### Empirically Verified Domains (`v0.2.1`)
+### Empirically Verified Domains (`v0.2.2`)
 - **Clifford Algebra Axioms & Signatures:** $\mathrm{Cl}(p,q,r)$ grade/sign identities, PGA rigid motors (including ideal points $w=0$), CGA $\mathrm{Cl}(4,1)$ sphere meets, STA Lounesto spinor classes, and Cayley–Klein dual reflections (`test_clifford_axioms`, `test_pga3d`, `test_cga3d`, `test_sta`, `test_cayley_klein_ga`).
 - **Full $S^2$ & Antiparallel South-Pole Singularity (`Cl3Rotor`):** Audited across Fibonacci $S^2$, logarithmic polar sweeps ($\theta = \pi - 10^{-k}$, $k=1..16$), `ChaCha8` random samples, and $L=1/L=2$ orthogonality against a 256-bit `dashu-float` oracle (`test_rotor_audit`: median `1 ULP`, max `6 ULPs`).
 - **Poincaré Ball Boundary ($\|x\| = 1 - 10^{-k}$, $k=1..7$):** Audited against a 256-bit `dashu-float` oracle (`test_poincare_boundary_audit`): geodesic distance `rel <= 4.96e-6` and Möbius addition `L2 <= 2.19e-6` up to `||x|| = 0.99999` (`k = 5`), safe `1 - 1e-5` clamp saturation for `k >= 6`, and finite `NaN`/`Inf` projection via `project_to_ball`.
@@ -469,7 +544,7 @@ To maintain strict scientific transparency, `versorc-math` distinguishes explici
 - **Finite-Temperature / Metallic `sp2` Solver ($\Delta_{\text{HL}} = 0$):** Zero-gap / fractional-occupation metallic systems cleanly return `converged = false` for dense EVD fallback; finite-temperature Fermi–Dirac / TRS4 purification is not yet implemented.
 - **Full-Scale Real LLM Checkpoint Perplexity:** Standalone tests cover adversarial mathematical distributions, post-`softmax` attention KL, and 32-layer synthetic residual stacks, but not end-to-end WikiText/MMLU perplexity on multi-billion-parameter pretrained checkpoints (validated in downstream LLM runtimes).
 - **Breaking Geometric Conventions (`v0.3.0`):** Resolving the documented $2\times$ conformal factor jump at $|\tau| = 10^{-7}$ in `CayleyKleinSpace` and the plane-offset sign convention in `CgaCircle::from_sphere_plane_intersection` is deferred to `v0.3.0` to preserve `0.2.x` compatibility.
-- **Headless GPU Execution in CI:** GitHub Actions validates all 8 SPIR-V binaries with `spirv-val` and compiles `--features vulkan` tests (`--no-run`), while live Vulkan numerical parity runs locally on GPU hardware; software Vulkan CI execution via Mesa Lavapipe is planned.
+- **Headless GPU Execution in CI:** GitHub Actions validates all 12 Slang AOT kernel sets (SPIR-V via `spirv-val`, PTX, and NVRTC fallback files), runs `clippy` and `--no-run` builds for `vulkan`, `cuda`, `gpu-universal`, and `python,gpu-universal`, and cross-checks `gpu-universal` compilation on `macos-15` and `windows-latest`; live Vulkan/CUDA numerical parity runs locally on GPU hardware (software Vulkan CI via Mesa Lavapipe is planned).
 
 ---
 
@@ -488,10 +563,10 @@ If you utilize `versorc-math` in your research, academic publications, or open-s
 ```bibtex
 @software{versorc_math_2026,
   author       = {{The VersorC Project Contributors}},
-  title        = {versorc-math: High-Performance Clifford Geometric Algebra and Versor Quantization Engine},
+  title        = {versorc-math: Clifford Geometric Algebra and Versor Quantization Engine},
   year         = 2026,
   publisher    = {Zenodo},
-  version      = {0.2.1},
+  version      = {0.2.2},
   doi          = {10.5281/zenodo.24153329},
   url          = {https://github.com/versorc/versorc-math}
 }

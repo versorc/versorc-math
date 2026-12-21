@@ -1,7 +1,7 @@
 # Experiment `exp-sp2`: Hyperbolic Pruning vs. Block-Sparse SP2 Spectral Purification (`BCSR`)
 
 > **Status:** **Promoted to stable core `versorc_math::sp2`** (merged from `exp/hyperbolic-sp2` with zero runtime dependencies; `faer` remains restricted to `[dev-dependencies]` for auditing and benchmarks).  
-> **Measurement Hardware:** Linux `x86_64`, AMD Ryzen 7 170 (8 cores / 16 threads, AVX2 + FMA), built with `--release` and `RUSTFLAGS="-C target-cpu=native"`.  
+> **Measurement Hardware:** Linux `x86_64`, 8-core / 16-thread CPU (AVX2 + FMA), built with `--release` and `RUSTFLAGS="-C target-cpu=native"`.  
 > **Executive Verdict — Case B:**  
 > - **Stage 1 (Hyperbolic Index):** **REJECTED.** On real polyalanine $\alpha$-helix chains (`Ala_k`), 3D Euclidean distance compresses the density matrix $P$ **2 to 10 orders of magnitude better** than Poincaré hyperbolic embeddings ($d \in \{2, 3\}$) at the same block budget.  
 > - **Stage 2 + Stage 3 (Block-Norm Block-Sparse `BCSR` SP2):** **ACCEPTED.** At $\tau = 10^{-9}$, SP2 converges in **21–24 iterations** across the full `S1`–`S5` ladder with $|\Delta E|/N_{\text{at}} \le 2.98\times 10^{-11}\text{ kcal/mol}$, $|\text{Tr}(P)-2N_{\text{occ}}| \le 1.69\times 10^{-10}$, and $\|P^2-2P\|_F \le 2.74\times 10^{-7}$, crossing multithreaded `faer::self_adjoint_evd` at **$N^* \approx 1{,}513$ orbitals** (or **$1{,}320$** at $\tau = 10^{-8}$) and reaching **$11.10\times$ speedup** on `S5_Ala180` ($N = 4{,}506$, `1,090.5 ms` vs. `12,109.4 ms` for `faer_MT`), breaking the $O(N^3)$ barrier with asymptotic exponent $\alpha = 0.897$ (`S4 -> S5`) / $1.148$ (`S3 -> S5`).

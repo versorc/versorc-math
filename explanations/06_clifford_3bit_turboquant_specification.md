@@ -12,13 +12,13 @@
 This specification formalizes the integration bridge between the low-level mathematical engine **`00_versorc-math`** and the heterogeneous distributed inference runtime **`02_versorc-moe`**.
 
 ### 1.1 The Operational Bottleneck in `02_versorc-moe`
-Currently, the `.vrc v5` container in `versorc-moe` employs the **`VrcAsym64`** codec (4.50 bits per weight, 36 bytes per 64 weights). While this codec delivers high fidelity (cosine similarity 0.9964), it imposes severe pressure on memory-constrained systems (e.g., DDR5 hosts and 6 GB VRAM GPUs like RTX 4050 Laptop):
+Currently, the `.vrc v5` container in `versorc-moe` employs the **`VrcAsym64`** codec (4.50 bits per weight, 36 bytes per 64 weights). While this codec delivers high fidelity (cosine similarity 0.9964), it imposes memory pressure on constrained systems (e.g., DDR5 hosts and 6 GiB VRAM discrete GPUs):
 - Sparse MoE architectures (DeepSeek-MoE 16B, OLMoE 1B-7B, Qwen3-Next) transfer gigabytes of expert parameters per token.
-- In the autoregressive decode phase (batch size = 1), performance is **100% memory-bandwidth bound**.
-- Naive 1-bit and 2-bit quantization schemes suffer catastrophic angular collapse (cosine 0.694 on 1 KiB $E_8$ codebooks and 0.917 on unrotated Lloyd-Max) or severe execution stalls due to software scalar unpacking loops.
+- In the autoregressive decode phase (batch size = 1), performance is memory-bandwidth bound.
+- Naive 1-bit and 2-bit quantization schemes suffer severe angular collapse (cosine 0.694 on 1 KiB $E_8$ codebooks and 0.917 on unrotated Lloyd-Max) or execution stalls due to software scalar unpacking loops.
 
 ### 1.2 The Geometric Solution
-Leveraging the **Clifford Dual Isometry** and the Walsh-Hadamard **Dyadic Versor** ($R \in \mathrm{Spin}(N)$) engineered in `00_versorc-math`:
+Leveraging the **Clifford Dual Isometry** and the Walsh-Hadamard **Dyadic Versor** ($R \in \mathrm{Spin}(N)$) implemented in `00_versorc-math`:
 - Channel activation and weight outliers are eliminated via Central Limit Theorem isotropic smearing with zero floating-point multiplications ($O(N \log N)$ additions and subtractions).
 - Quantizes to **3.0 bits** (8 Lloyd-Max levels) reaching **0.98755** fidelity, or **3.5 bits (TurboQuant)** with $2 \times 2$ Gram orthogonal projection reaching **0.99815**.
 - Aligned to hardware primitives: **16 weights per 64-bit word** (`Clifford3BitWord64`) and **128 weights per 64-byte L1 cache line** (`Clifford3BitCacheLine64`).

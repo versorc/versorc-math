@@ -85,29 +85,45 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y spirv-tools
 
-      - name: Validate SPIR-V shader binaries and parity count
+      - name: Validate Slang AOT SPIR-V, PTX, and NVRTC artifacts
         run: |
           shopt -s nullglob
-          spvs=(shaders/*.spv)
-          comps=(shaders/*.comp)
-          test "${#spvs[@]}" -eq "${#comps[@]}"
-          test "${#spvs[@]}" -gt 0
-          for comp in "${comps[@]}"; do
-            spv="${comp%.comp}.spv"
-            test -f "$spv"
-            spirv-val --target-env vulkan1.1 "$spv"
+          test -f shaders/ptx/slang_cuda_prelude.cuh
+          slang_kernels=()
+          for s in shaders/slang/*.slang; do
+            base="$(basename "$s" .slang)"
+            if [ "$base" = "versorc_ga" ]; then
+              continue
+            fi
+            slang_kernels+=("$base")
+            test -f "shaders/${base}.spv"
+            test -f "shaders/ptx/${base}.ptx"
+            test -f "shaders/ptx/${base}.kernel.cu"
+            spirv-val --target-env vulkan1.1 "shaders/${base}.spv"
           done
+          spvs=(shaders/*.spv)
+          ptxs=(shaders/ptx/*.ptx)
+          test "${#slang_kernels[@]}" -gt 0
+          test "${#spvs[@]}" -eq "${#slang_kernels[@]}"
+          test "${#ptxs[@]}" -eq "${#slang_kernels[@]}"
+          echo "Validated ${#slang_kernels[@]} Slang AOT kernel sets (SPIR-V + PTX + NVRTC)."
 
       - name: Run Clippy (all targets and library features, deny warnings)
         run: |
           cargo clippy --locked --all-targets --features serde,vulkan -- -D warnings
+          cargo clippy --locked --all-targets --features cuda -- -D warnings
+          cargo clippy --locked --all-targets --features gpu-universal -- -D warnings
+          cargo clippy --locked --all-targets --features python,gpu-universal -- -D warnings
           cargo clippy --locked --lib --all-features -- -D warnings
 
       - name: Verify feature matrix compilation
         run: |
           cargo check --locked --no-default-features
           cargo check --locked --features vulkan
+          cargo check --locked --features cuda
+          cargo check --locked --features gpu-universal
           cargo check --locked --features python
+          cargo check --locked --features python,gpu-universal
           cargo check --locked --all-features --examples
 
   test-rust:
@@ -126,8 +142,24 @@ jobs:
           cargo test --locked --no-default-features --verbose
           cargo test --locked --features serde --test test_issue_regressions --verbose
 
-      - name: Compile Vulkan compute integration tests
-        run: cargo test --locked --features vulkan --no-run
+      - name: Compile Vulkan and CUDA universal compute integration tests
+        run: |
+          cargo test --locked --features vulkan --no-run
+          cargo test --locked --features cuda --no-run
+          cargo test --locked --features gpu-universal --no-run
+
+  cross-platform-universal:
+    name: Cross-Platform Universal GPU Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-15, windows-latest ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check universal GPU compilation without CUDA toolkit
+        run: cargo check --locked --features gpu-universal --all-targets
 
   test-python:
     name: Python PEP 3118 Suite (Zero-Dep & Optional NumPy Interop)
@@ -148,9 +180,9 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu
 
-      - name: Build native PyO3 extension module (zero third-party build deps)
+      - name: Build native PyO3 extension module (universal GPU/CPU fallback)
         run: |
-          cargo build --locked --release --features python
+          cargo build --locked --release --features python,gpu-universal
           EXT_SUFFIX="$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
           cp target/release/libversorc_math.so "python/versorc_math/_versorc_math${EXT_SUFFIX}"
 

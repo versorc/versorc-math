@@ -4,13 +4,663 @@
 // ============================================================================
 
 pub mod shaders;
+pub mod universal;
 
 pub use shaders::{
-    CgaTransformPushConstants, GaCl3BatchPushConstants, PgaTransformPushConstants,
-    PoincareBatchPushConstants, RmsNormPushConstants, RopePushConstants, SiluMulPushConstants,
-    VecAddPushConstants, CGA_TRANSFORM_SPV, GA_CL3_BATCH_SPV, PGA_TRANSFORM_SPV,
-    POINCARE_MOBIUS_BATCH_SPV, RMSNORM_SPV, ROPE_SPV, SILU_MUL_SPV, VEC_ADD_SPV,
+    CgaTransformPushConstants, Cl2BatchPushConstants, GaCl3BatchPushConstants,
+    PgaTransformPushConstants, PoincareBatchPushConstants, QuantLatticeBatchPushConstants,
+    QuatBatchPushConstants, RmsNormPushConstants, RopePushConstants, SiluMulPushConstants,
+    StaBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX,
+    CGA_TRANSFORM_SPV, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU,
+    GA_CL3_BATCH_PTX, GA_CL3_BATCH_SPV, PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX,
+    PGA_TRANSFORM_SPV, POINCARE_MOBIUS_BATCH_CUDA_CU, POINCARE_MOBIUS_BATCH_PTX,
+    POINCARE_MOBIUS_BATCH_SPV, QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX,
+    QUANT_LATTICE_BATCH_SPV, QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, QUAT_BATCH_SPV, RMSNORM_CUDA_CU,
+    RMSNORM_PTX, RMSNORM_SPV, ROPE_CUDA_CU, ROPE_PTX, ROPE_SPV, SILU_MUL_CUDA_CU, SILU_MUL_PTX,
+    SILU_MUL_SPV, SLANG_CUDA_PRELUDE_CUH, STA_BATCH_CUDA_CU, STA_BATCH_PTX, STA_BATCH_SPV,
+    VEC_ADD_CUDA_CU, VEC_ADD_PTX, VEC_ADD_SPV,
 };
+pub use universal::*;
+
+/// Shared parameter validation and deterministic CPU fallback helpers for GPU kernels.
+pub(crate) mod common {
+    use crate::multivector::Cl3;
+    use crate::pga::{PgaMotor, PgaPoint};
+    use crate::poincare::PoincarePoint;
+    use crate::versor::PlanarSpinorBank;
+
+    use super::shaders::CgaTransformPushConstants;
+
+    #[cfg(feature = "cuda")]
+    pub(crate) const WORKGROUP_SIZE_1D: u32 = 64;
+
+    pub(crate) fn checked_u32(val: usize, label: &str) -> Result<u32, String> {
+        u32::try_from(val)
+            .map_err(|_| format!("{} ({}) exceeds u32 GPU dispatch limit", label, val))
+    }
+
+    pub(crate) fn validate_pga_lengths(in_len: usize, out_len: usize) -> Result<u32, String> {
+        if out_len != in_len {
+            return Err(format!(
+                "PGA output length mismatch (expected {}, got {})",
+                in_len, out_len
+            ));
+        }
+        checked_u32(in_len, "points_xyzw.len()")
+    }
+
+    pub(crate) fn validate_vec_add(a: &[f32], b: &[f32], out: &[f32]) -> Result<u32, String> {
+        if a.len() != b.len() || out.len() != a.len() {
+            return Err(format!(
+                "Vectors a, b, and out must have identical length (got {}, {}, {})",
+                a.len(),
+                b.len(),
+                out.len()
+            ));
+        }
+        checked_u32(a.len(), "a.len()")
+    }
+
+    pub(crate) fn validate_cl3_batch(
+        a: &[[f32; 8]],
+        b: &[[f32; 8]],
+        op_code: u32,
+        results: &[[f32; 8]],
+    ) -> Result<u32, String> {
+        if op_code > 12 {
+            return Err(format!(
+                "Invalid Cl(3, 0) batch op_code {} (expected 0..=12)",
+                op_code
+            ));
+        }
+        let n = a.len();
+        if results.len() != n {
+            return Err(format!(
+                "Cl(3, 0) output length mismatch (expected {}, got {})",
+                n,
+                results.len()
+            ));
+        }
+        let is_unary = (8..=12).contains(&op_code);
+        if !is_unary && b.len() != n {
+            return Err(format!(
+                "Binary Cl(3, 0) operator op_code {} requires b.len() == a.len() (got {} vs {})",
+                op_code,
+                b.len(),
+                n
+            ));
+        }
+        checked_u32(n, "a.len()")
+    }
+
+    pub(crate) fn validate_poincare_batch(
+        u: &[[f32; 3]],
+        v: &[[f32; 3]],
+        op_code: u32,
+        results: &[[f32; 3]],
+    ) -> Result<u32, String> {
+        if op_code > 5 {
+            return Err(format!(
+                "Invalid Poincare batch op_code {} (expected 0..=5)",
+                op_code
+            ));
+        }
+        let n = u.len();
+        if results.len() != n {
+            return Err(format!(
+                "Poincare output length mismatch (expected {}, got {})",
+                n,
+                results.len()
+            ));
+        }
+        let is_binary = op_code == 0 || op_code == 1 || op_code == 5;
+        if is_binary && v.len() != n {
+            return Err(format!(
+                "Binary Poincare operator op_code {} requires v.len() == u.len() (got {} vs {})",
+                op_code,
+                v.len(),
+                n
+            ));
+        }
+        checked_u32(n, "u.len()")
+    }
+
+    pub(crate) fn validate_cga_transform(
+        points_len: usize,
+        op_type: u32,
+        out_len: usize,
+    ) -> Result<u32, String> {
+        if op_type > 2 {
+            return Err(format!(
+                "Invalid CGA transform op_type {} (expected 0..=2)",
+                op_type
+            ));
+        }
+        if out_len != points_len {
+            return Err(format!(
+                "CGA output length mismatch (expected {}, got {})",
+                points_len, out_len
+            ));
+        }
+        checked_u32(points_len, "points_xyzw.len()")
+    }
+
+    pub(crate) fn validate_rope(v_len: usize, n_heads: u32, head_dim: u32) -> Result<u32, String> {
+        let total_elements = (n_heads as usize)
+            .checked_mul(head_dim as usize)
+            .ok_or_else(|| "RoPE element count overflow".to_string())?;
+        if v_len != total_elements {
+            return Err(format!(
+                "RoPE vector length mismatch: expected {} (n_heads * head_dim), got {}",
+                total_elements, v_len
+            ));
+        }
+        if !head_dim.is_multiple_of(2) {
+            return Err(format!(
+                "head_dim ({}) must be even for 2D spinor rotations",
+                head_dim
+            ));
+        }
+        n_heads
+            .checked_mul(head_dim / 2)
+            .ok_or_else(|| "RoPE pair count overflow".to_string())
+    }
+
+    pub(crate) fn validate_rmsnorm(x: &[f32], gamma: &[f32], out: &[f32]) -> Result<u32, String> {
+        if x.len() != gamma.len() || out.len() != x.len() {
+            return Err(format!(
+                "Vectors x, gamma, and out must have identical dimension (got {}, {}, {})",
+                x.len(),
+                gamma.len(),
+                out.len()
+            ));
+        }
+        checked_u32(x.len(), "x.len()")
+    }
+
+    pub(crate) fn validate_silu_mul(gate: &[f32], up: &[f32], out: &[f32]) -> Result<u32, String> {
+        if gate.len() != up.len() || out.len() != gate.len() {
+            return Err(format!(
+                "Gate, Up, and Out vector lengths must match (got {}, {}, {})",
+                gate.len(),
+                up.len(),
+                out.len()
+            ));
+        }
+        checked_u32(gate.len(), "gate.len()")
+    }
+
+    pub(crate) fn cpu_pga_transform_homogeneous_into(
+        points_xyzw: &[[f32; 4]],
+        motor: &PgaMotor,
+        out_xyzw: &mut [[f32; 4]],
+    ) -> Result<(), String> {
+        let _ = validate_pga_lengths(points_xyzw.len(), out_xyzw.len())?;
+        if points_xyzw.is_empty() {
+            return Ok(());
+        }
+        let unit = motor.normalized();
+        for (src, dst) in points_xyzw.iter().zip(out_xyzw.iter_mut()) {
+            let p = unit
+                .transform_point(&PgaPoint::new(src[0], src[1], src[2]))
+                .to_euclidean();
+            *dst = [p[0], p[1], p[2], 1.0];
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_vec_add_into(a: &[f32], b: &[f32], out: &mut [f32]) -> Result<(), String> {
+        let _ = validate_vec_add(a, b, out)?;
+        for ((&ai, &bi), dst) in a.iter().zip(b.iter()).zip(out.iter_mut()) {
+            *dst = bi + ai;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_cl3_batch_into(
+        a: &[[f32; 8]],
+        b: &[[f32; 8]],
+        op_code: u32,
+        results: &mut [[f32; 8]],
+    ) -> Result<(), String> {
+        let _ = validate_cl3_batch(a, b, op_code, results)?;
+        if a.is_empty() {
+            return Ok(());
+        }
+        let zero_b = [0.0f32; 8];
+        for (i, (&ai, dst)) in a.iter().zip(results.iter_mut()).enumerate() {
+            let ma = Cl3 { coords: ai };
+            let mb = Cl3 {
+                coords: *b.get(i).unwrap_or(&zero_b),
+            };
+            let res = match op_code {
+                0 => ma.geometric_product(&mb),
+                1 => ma.wedge(&mb),
+                2 => ma.left_contraction(&mb),
+                3 => ma.hestenes_inner_product(&mb),
+                4 => ma
+                    .regressive_product(&mb)
+                    .ok_or_else(|| "Cl3 regressive meet failed".to_string())?,
+                5 => ma.commutator(&mb),
+                6 => ma.anticommutator(&mb),
+                7 => ma.sandwich(&mb),
+                8 => ma.dual().ok_or_else(|| "Cl3 dual failed".to_string())?,
+                9 => ma.reverse(),
+                10 => ma.grade_involution(),
+                11 => ma.conjugation(),
+                12 => ma.undual(),
+                _ => Cl3::zero(),
+            };
+            *dst = res.coords;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_poincare_batch_into(
+        u: &[[f32; 3]],
+        v: &[[f32; 3]],
+        op_code: u32,
+        sphere_center: [f32; 3],
+        sphere_radius: f32,
+        results: &mut [[f32; 3]],
+    ) -> Result<(), String> {
+        let _ = validate_poincare_batch(u, v, op_code, results)?;
+        if u.is_empty() {
+            return Ok(());
+        }
+        for (i, (&ui, dst)) in u.iter().zip(results.iter_mut()).enumerate() {
+            match op_code {
+                0 => {
+                    let pu = PoincarePoint::new(ui.to_vec());
+                    let pv = PoincarePoint::new(v[i].to_vec());
+                    let r = pu.mobius_add(&pv);
+                    *dst = [r.coords[0], r.coords[1], r.coords[2]];
+                }
+                1 => {
+                    let pu = PoincarePoint::new(ui.to_vec());
+                    let pv = PoincarePoint::new(v[i].to_vec());
+                    *dst = [pu.geodesic_distance(&pv), 0.0, 0.0];
+                }
+                2 => {
+                    let dx = ui[0] - sphere_center[0];
+                    let dy = ui[1] - sphere_center[1];
+                    let dz = ui[2] - sphere_center[2];
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 < 1e-12 {
+                        *dst = sphere_center;
+                    } else {
+                        let f = (sphere_radius * sphere_radius) / d2;
+                        *dst = [
+                            sphere_center[0] + dx * f,
+                            sphere_center[1] + dy * f,
+                            sphere_center[2] + dz * f,
+                        ];
+                    }
+                }
+                3 => {
+                    let pu = PoincarePoint::new(ui.to_vec());
+                    let k = pu.to_klein();
+                    *dst = [k[0], k[1], k[2]];
+                }
+                4 => {
+                    let k2 = (ui[0] * ui[0] + ui[1] * ui[1] + ui[2] * ui[2]).min(0.999_999);
+                    let denom = 1.0 + (1.0 - k2).max(1e-12).sqrt();
+                    *dst = [ui[0] / denom, ui[1] / denom, ui[2] / denom];
+                }
+                5 => {
+                    let pu = PoincarePoint::new(ui.to_vec());
+                    let pv = PoincarePoint::new(v[i].to_vec());
+                    let m = PoincarePoint::einstein_midpoint(&[pu, pv], &[1.0, 1.0]);
+                    *dst = [m.coords[0], m.coords[1], m.coords[2]];
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_cga_transform_homogeneous_into(
+        points_xyzw: &[[f32; 4]],
+        pc: &CgaTransformPushConstants,
+        out_xyzw: &mut [[f32; 4]],
+    ) -> Result<(), String> {
+        let _ = validate_cga_transform(points_xyzw.len(), pc.op_type, out_xyzw.len())?;
+        if points_xyzw.is_empty() {
+            return Ok(());
+        }
+        for (src, dst) in points_xyzw.iter().zip(out_xyzw.iter_mut()) {
+            let p = [src[0], src[1], src[2]];
+            *dst = match pc.op_type {
+                0 => {
+                    let dx = p[0] - pc.sphere_cx;
+                    let dy = p[1] - pc.sphere_cy;
+                    let dz = p[2] - pc.sphere_cz;
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 > 1e-12 {
+                        let f = (pc.sphere_radius * pc.sphere_radius) / d2;
+                        [
+                            pc.sphere_cx + dx * f,
+                            pc.sphere_cy + dy * f,
+                            pc.sphere_cz + dz * f,
+                            1.0,
+                        ]
+                    } else {
+                        [pc.sphere_cx, pc.sphere_cy, pc.sphere_cz, 0.0]
+                    }
+                }
+                1 => [
+                    p[0] * pc.param_lambda,
+                    p[1] * pc.param_lambda,
+                    p[2] * pc.param_lambda,
+                    1.0,
+                ],
+                _ => [
+                    p[0] + pc.param_lambda,
+                    p[1] + pc.param_dy,
+                    p[2] + pc.param_dz,
+                    1.0,
+                ],
+            };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_rope(
+        v: &mut [f32],
+        pos: u32,
+        n_heads: u32,
+        head_dim: u32,
+        rope_theta: f32,
+        is_neox: bool,
+    ) -> Result<(), String> {
+        let total_pairs = validate_rope(v.len(), n_heads, head_dim)?;
+        if total_pairs == 0 {
+            return Ok(());
+        }
+        let bank = PlanarSpinorBank::from_rope(head_dim as usize, pos as usize, rope_theta);
+        for h in 0..(n_heads as usize) {
+            let head = &mut v[h * (head_dim as usize)..(h + 1) * (head_dim as usize)];
+            if is_neox {
+                bank.apply_in_place_neox(head);
+            } else {
+                bank.apply_in_place(head);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_rmsnorm_into(
+        x: &[f32],
+        gamma: &[f32],
+        eps: f32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        let d_model = validate_rmsnorm(x, gamma, out)?;
+        if d_model == 0 {
+            return Ok(());
+        }
+        let sum_sq: f32 = x.iter().map(|&v| v * v).sum();
+        let inv_rms = 1.0 / (sum_sq / (d_model as f32) + eps).sqrt();
+        for ((&xi, &gi), dst) in x.iter().zip(gamma.iter()).zip(out.iter_mut()) {
+            *dst = xi * inv_rms * gi;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cpu_silu_mul_into(
+        gate: &[f32],
+        up: &[f32],
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        let _ = validate_silu_mul(gate, up, out)?;
+        for ((&g, &u), dst) in gate.iter().zip(up.iter()).zip(out.iter_mut()) {
+            *dst = (g / (1.0 + (-g).exp())) * u;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_cl2_batch(
+        a: &[[f32; 4]],
+        b: &[[f32; 4]],
+        op_code: u32,
+        out: &[[f32; 4]],
+    ) -> Result<u32, String> {
+        if op_code > 4 {
+            return Err(format!(
+                "Invalid Cl(2, 0) batch op_code {} (expected 0..=4)",
+                op_code
+            ));
+        }
+        if out.len() != a.len() {
+            return Err(format!(
+                "Cl(2, 0) output length mismatch (expected {}, got {})",
+                a.len(),
+                out.len()
+            ));
+        }
+        if (op_code == 0 || op_code == 1) && b.len() != a.len() {
+            return Err(format!(
+                "Binary Cl(2, 0) op_code {} requires b.len() == a.len() (got {} vs {})",
+                op_code,
+                b.len(),
+                a.len()
+            ));
+        }
+        checked_u32(a.len(), "a.len()")
+    }
+
+    pub(crate) fn cpu_cl2_batch_into(
+        a: &[[f32; 4]],
+        b: &[[f32; 4]],
+        op_code: u32,
+        out: &mut [[f32; 4]],
+    ) -> Result<(), String> {
+        use crate::multivector::Cl2;
+        let _ = validate_cl2_batch(a, b, op_code, out)?;
+        for (i, dst) in out.iter_mut().enumerate() {
+            let ma = Cl2 { coords: a[i] };
+            let r = match op_code {
+                0 => ma.geometric_product(&Cl2 { coords: b[i] }),
+                1 => ma.wedge(&Cl2 { coords: b[i] }),
+                2 => ma.dual().unwrap_or_else(Cl2::zero),
+                3 => ma.reverse(),
+                4 => ma.inverse().unwrap_or_else(Cl2::zero),
+                _ => unreachable!(),
+            };
+            *dst = r.coords;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_quat_batch(
+        a: &[[f32; 4]],
+        b_flat: &[f32],
+        op_code: u32,
+        out: &[[f32; 4]],
+    ) -> Result<u32, String> {
+        if op_code > 2 {
+            return Err(format!(
+                "Invalid Quaternion batch op_code {} (expected 0..=2)",
+                op_code
+            ));
+        }
+        if out.len() != a.len() {
+            return Err(format!(
+                "Quaternion output length mismatch (expected {}, got {})",
+                a.len(),
+                out.len()
+            ));
+        }
+        let expected_b = if op_code == 2 {
+            a.len() * 8
+        } else {
+            a.len() * 4
+        };
+        if b_flat.len() != expected_b {
+            return Err(format!(
+                "Quaternion op_code {} expects b length {} floats, got {}",
+                op_code,
+                expected_b,
+                b_flat.len()
+            ));
+        }
+        checked_u32(a.len(), "a.len()")
+    }
+
+    pub(crate) fn cpu_quat_batch_into(
+        a: &[[f32; 4]],
+        b_flat: &[f32],
+        op_code: u32,
+        out: &mut [[f32; 4]],
+    ) -> Result<(), String> {
+        use crate::versor::{DualQuaternion, Quaternion};
+        let _ = validate_quat_batch(a, b_flat, op_code, out)?;
+        for (i, dst) in out.iter_mut().enumerate() {
+            let ai = a[i];
+            *dst = match op_code {
+                0 => {
+                    let q = Quaternion::new(
+                        b_flat[i * 4],
+                        b_flat[i * 4 + 1],
+                        b_flat[i * 4 + 2],
+                        b_flat[i * 4 + 3],
+                    );
+                    let r = q.rotate_vector3(&[ai[0], ai[1], ai[2]]);
+                    [r[0], r[1], r[2], 0.0]
+                }
+                1 => {
+                    let qa = Quaternion::new(ai[0], ai[1], ai[2], ai[3]);
+                    let qb = Quaternion::new(
+                        b_flat[i * 4],
+                        b_flat[i * 4 + 1],
+                        b_flat[i * 4 + 2],
+                        b_flat[i * 4 + 3],
+                    );
+                    let r = qa * qb;
+                    [r.w, r.x, r.y, r.z]
+                }
+                2 => {
+                    let qr = Quaternion::new(
+                        b_flat[i * 8],
+                        b_flat[i * 8 + 1],
+                        b_flat[i * 8 + 2],
+                        b_flat[i * 8 + 3],
+                    );
+                    let qd = Quaternion::new(
+                        b_flat[i * 8 + 4],
+                        b_flat[i * 8 + 5],
+                        b_flat[i * 8 + 6],
+                        b_flat[i * 8 + 7],
+                    );
+                    let r = DualQuaternion::new(qr, qd).transform_point(&[ai[0], ai[1], ai[2]]);
+                    [r[0], r[1], r[2], 0.0]
+                }
+                _ => unreachable!(),
+            };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_sta_batch(
+        input: &[[f32; 8]],
+        op_code: u32,
+        out: &[[f32; 8]],
+    ) -> Result<u32, String> {
+        if op_code > 1 {
+            return Err(format!(
+                "Invalid STA batch op_code {} (expected 0..=1)",
+                op_code
+            ));
+        }
+        if out.len() != input.len() {
+            return Err(format!(
+                "STA output length mismatch (expected {}, got {})",
+                input.len(),
+                out.len()
+            ));
+        }
+        checked_u32(input.len(), "input.len()")
+    }
+
+    pub(crate) fn cpu_sta_batch_into(
+        input: &[[f32; 8]],
+        op_code: u32,
+        out: &mut [[f32; 8]],
+    ) -> Result<(), String> {
+        use crate::sta::{StaSpinor, StaVector};
+        let _ = validate_sta_batch(input, op_code, out)?;
+        for (src, dst) in input.iter().zip(out.iter_mut()) {
+            *dst = match op_code {
+                0 => {
+                    let s2 = StaVector::new(src[0], src[1], src[2], src[3]).interval_sq();
+                    let causal = if s2 > 1e-12 {
+                        1.0
+                    } else if s2 < -1e-12 {
+                        -1.0
+                    } else {
+                        0.0
+                    };
+                    [s2, causal, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                }
+                1 => {
+                    let cov = StaSpinor::new(
+                        src[0], src[1], src[2], src[3], src[4], src[5], src[6], src[7],
+                    )
+                    .bilinear_covariants();
+                    [
+                        cov.sigma, cov.omega, cov.j.ct, cov.j.x, cov.j.y, cov.j.z, 0.0, 0.0,
+                    ]
+                }
+                _ => unreachable!(),
+            };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_quant_lattice_batch(
+        input: &[[f32; 8]],
+        op_code: u32,
+        out: &[[f32; 8]],
+    ) -> Result<u32, String> {
+        if op_code > 2 {
+            return Err(format!(
+                "Invalid quant/lattice batch op_code {} (expected 0..=2)",
+                op_code
+            ));
+        }
+        if out.len() != input.len() {
+            return Err(format!(
+                "Quant/lattice output length mismatch (expected {}, got {})",
+                input.len(),
+                out.len()
+            ));
+        }
+        checked_u32(input.len(), "input.len()")
+    }
+
+    pub(crate) fn cpu_quant_lattice_batch_into(
+        input: &[[f32; 8]],
+        op_code: u32,
+        out: &mut [[f32; 8]],
+    ) -> Result<(), String> {
+        use crate::lattice::E8Lattice;
+        use crate::versor::DyadicWalshVersor;
+        let _ = validate_quant_lattice_batch(input, op_code, out)?;
+        for (src, dst) in input.iter().zip(out.iter_mut()) {
+            *dst = match op_code {
+                0 => E8Lattice::project_to_e8(src),
+                1 => E8Lattice::project_to_d8(src).map(|v| v as f32),
+                2 => {
+                    let mut buf = *src;
+                    DyadicWalshVersor::fwht_in_place(&mut buf);
+                    buf
+                }
+                _ => unreachable!(),
+            };
+        }
+        Ok(())
+    }
+}
 
 #[cfg(feature = "vulkan")]
 pub mod vulkan {
@@ -44,6 +694,10 @@ pub mod vulkan {
         Rope,
         RmsNorm,
         SiluMul,
+        Cl2Batch,
+        QuatBatch,
+        StaBatch,
+        QuantLatticeBatch,
     }
 
     struct KernelSpec {
@@ -94,6 +748,27 @@ pub mod vulkan {
                     spirv: SILU_MUL_SPV,
                     binding_count: 3,
                     push_constant_size: std::mem::size_of::<SiluMulPushConstants>() as u32,
+                },
+                Self::Cl2Batch => KernelSpec {
+                    spirv: CL2_BATCH_SPV,
+                    binding_count: 3,
+                    push_constant_size: std::mem::size_of::<Cl2BatchPushConstants>() as u32,
+                },
+                Self::QuatBatch => KernelSpec {
+                    spirv: QUAT_BATCH_SPV,
+                    binding_count: 3,
+                    push_constant_size: std::mem::size_of::<QuatBatchPushConstants>() as u32,
+                },
+                Self::StaBatch => KernelSpec {
+                    spirv: STA_BATCH_SPV,
+                    binding_count: 2,
+                    push_constant_size: std::mem::size_of::<StaBatchPushConstants>() as u32,
+                },
+                Self::QuantLatticeBatch => KernelSpec {
+                    spirv: QUANT_LATTICE_BATCH_SPV,
+                    binding_count: 2,
+                    push_constant_size: std::mem::size_of::<QuantLatticeBatchPushConstants>()
+                        as u32,
                 },
             }
         }
@@ -277,15 +952,18 @@ pub mod vulkan {
         capacity: vk::DeviceSize,
     }
 
-    /// Reusable host-visible coherent storage buffer pool.
+    /// Reusable Vulkan buffer pool supporting both host-visible staging (`device_local = false`)
+    /// and pure VRAM (`DEVICE_LOCAL`, `device_local = true`) for discrete GPUs.
     struct StagingBufferPool {
         free: Vec<PooledBuffer>,
+        device_local: bool,
     }
 
     impl StagingBufferPool {
-        fn new() -> Self {
+        fn new(device_local: bool) -> Self {
             Self {
                 free: Vec::with_capacity(MAX_STAGING_POOL_BUFFERS),
+                device_local,
             }
         }
 
@@ -318,11 +996,36 @@ pub mod vulkan {
                 }
             }
 
-            let (buffer, memory) = ctx.create_buffer(
-                required_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
+            let usage = vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST;
+            let (buffer, memory) = if self.device_local {
+                ctx.create_buffer(required_size, usage, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                    .or_else(|_| {
+                        ctx.create_buffer(
+                            required_size,
+                            usage,
+                            vk::MemoryPropertyFlags::HOST_VISIBLE
+                                | vk::MemoryPropertyFlags::HOST_COHERENT,
+                        )
+                    })?
+            } else {
+                ctx.create_buffer(
+                    required_size,
+                    usage,
+                    vk::MemoryPropertyFlags::HOST_VISIBLE
+                        | vk::MemoryPropertyFlags::HOST_COHERENT
+                        | vk::MemoryPropertyFlags::HOST_CACHED,
+                )
+                .or_else(|_| {
+                    ctx.create_buffer(
+                        required_size,
+                        usage,
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT,
+                    )
+                })?
+            };
             Ok(PooledBuffer {
                 buffer,
                 memory,
@@ -360,6 +1063,7 @@ pub mod vulkan {
         pipeline_cache: vk::PipelineCache,
         pipelines: HashMap<ComputeKernel, VulkanComputePipeline>,
         staging_pool: StagingBufferPool,
+        device_pool: StagingBufferPool,
         cmd_pool: vk::CommandPool,
         cmd_buf: vk::CommandBuffer,
         desc_pool: vk::DescriptorPool,
@@ -443,7 +1147,8 @@ pub mod vulkan {
             Ok(Self {
                 pipeline_cache,
                 pipelines: HashMap::with_capacity(8),
-                staging_pool: StagingBufferPool::new(),
+                staging_pool: StagingBufferPool::new(false),
+                device_pool: StagingBufferPool::new(true),
                 cmd_pool,
                 cmd_buf,
                 desc_pool,
@@ -453,6 +1158,7 @@ pub mod vulkan {
 
         fn destroy(&mut self, device: &Device) {
             unsafe {
+                self.device_pool.destroy_all(device);
                 self.staging_pool.destroy_all(device);
                 for (_, pipe) in self.pipelines.drain() {
                     pipe.destroy(device);
@@ -526,6 +1232,7 @@ pub mod vulkan {
         pub device: Device,
         pub compute_queue: vk::Queue,
         pub queue_family_index: u32,
+        is_discrete: bool,
         runtime: Mutex<GpuRuntimeState>,
     }
 
@@ -535,12 +1242,10 @@ pub mod vulkan {
                 unsafe { Entry::load().map_err(|e| format!("Vulkan loader error: {}", e))? };
             let app_info =
                 vk::ApplicationInfo::default().api_version(vk::make_api_version(0, 1, 1, 0));
-            let create_info = vk::InstanceCreateInfo::default().application_info(&app_info);
-            let instance = unsafe {
-                entry
-                    .create_instance(&create_info, None)
-                    .map_err(|e| format!("vkCreateInstance failed: {}", e))?
-            };
+            let instance =
+                crate::gpu::universal::vulkan_introspect::create_portable_vulkan_instance(
+                    &entry, &app_info,
+                )?;
             Ok((entry, InstanceGuard(Some(instance))))
         }
 
@@ -622,8 +1327,21 @@ pub mod vulkan {
             let queue_create_info = vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(queue_family_index)
                 .queue_priorities(&priorities);
-            let dev_create_info = vk::DeviceCreateInfo::default()
+            let port_subset = c"VK_KHR_portability_subset";
+            let has_portability_subset =
+                unsafe { instance.enumerate_device_extension_properties(selected_pdev) }
+                    .map(|exts| {
+                        exts.iter().any(|ext| {
+                            (unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) }) == port_subset
+                        })
+                    })
+                    .unwrap_or(false);
+            let dev_ext_ptrs = [port_subset.as_ptr()];
+            let mut dev_create_info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(std::slice::from_ref(&queue_create_info));
+            if has_portability_subset {
+                dev_create_info = dev_create_info.enabled_extension_names(&dev_ext_ptrs);
+            }
 
             let device = unsafe {
                 instance
@@ -641,6 +1359,8 @@ pub mod vulkan {
                     .get_device_queue(queue_family_index, 0)
             };
 
+            let dev_props = unsafe { instance.get_physical_device_properties(selected_pdev) };
+            let is_discrete = dev_props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
             let device = device_guard.0.take().unwrap();
             let instance = instance_guard.0.take().unwrap();
 
@@ -651,6 +1371,7 @@ pub mod vulkan {
                 device,
                 compute_queue,
                 queue_family_index,
+                is_discrete,
                 runtime: Mutex::new(runtime),
             })
         }
@@ -861,8 +1582,15 @@ pub mod vulkan {
                 pool: &mut rt.staging_pool,
                 leased: Vec::with_capacity(slots.len()),
             };
+            let mut dev_lease = StagingLeaseGuard {
+                pool: &mut rt.device_pool,
+                leased: Vec::with_capacity(if self.is_discrete { slots.len() } else { 0 }),
+            };
             for &size in &slot_sizes {
                 lease.leased.push(lease.pool.acquire(self, size)?);
+                if self.is_discrete {
+                    dev_lease.leased.push(dev_lease.pool.acquire(self, size)?);
+                }
             }
 
             for ((buf, &size), slot) in lease.leased.iter().zip(&slot_sizes).zip(slots.iter()) {
@@ -885,8 +1613,12 @@ pub mod vulkan {
                     .map_err(|e| format!("vkAllocateDescriptorSets failed: {}", e))?[0]
             };
 
-            let buf_infos: Vec<vk::DescriptorBufferInfo> = lease
-                .leased
+            let active_buffers = if self.is_discrete {
+                &dev_lease.leased
+            } else {
+                &lease.leased
+            };
+            let buf_infos: Vec<vk::DescriptorBufferInfo> = active_buffers
                 .iter()
                 .zip(&slot_sizes)
                 .map(|(buf, &size)| {
@@ -924,6 +1656,64 @@ pub mod vulkan {
                     )
                     .map_err(|e| format!("vkBeginCommandBuffer failed: {}", e))?;
 
+                if self.is_discrete {
+                    // Discrete GPU path: DMA H2D into DEVICE_LOCAL VRAM so non-coalesced
+                    // stride-3/stride-8 shaders run inside GDDR6/HBM instead of over PCIe.
+                    let h2d_barrier = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                    self.device.cmd_pipeline_barrier(
+                        rt.cmd_buf,
+                        vk::PipelineStageFlags::HOST,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[h2d_barrier],
+                        &[],
+                        &[],
+                    );
+                    for i in 0..slots.len() {
+                        if !matches!(slots[i], BufferSlot::WriteOnly(_)) {
+                            let region = vk::BufferCopy::default().size(slot_sizes[i]);
+                            self.device.cmd_copy_buffer(
+                                rt.cmd_buf,
+                                lease.leased[i].buffer,
+                                dev_lease.leased[i].buffer,
+                                &[region],
+                            );
+                        }
+                    }
+                    let pre_compute = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                        );
+                    self.device.cmd_pipeline_barrier(
+                        rt.cmd_buf,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &[pre_compute],
+                        &[],
+                        &[],
+                    );
+                } else {
+                    // UMA/APU zero-copy path: bind host-coherent memory directly.
+                    let pre_barrier = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                        );
+                    self.device.cmd_pipeline_barrier(
+                        rt.cmd_buf,
+                        vk::PipelineStageFlags::HOST,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &[pre_barrier],
+                        &[],
+                        &[],
+                    );
+                }
+
                 self.device.cmd_bind_pipeline(
                     rt.cmd_buf,
                     vk::PipelineBindPoint::COMPUTE,
@@ -946,6 +1736,57 @@ pub mod vulkan {
                 );
                 self.device
                     .cmd_dispatch(rt.cmd_buf, workgroups[0], workgroups[1], workgroups[2]);
+
+                if self.is_discrete {
+                    let post_compute = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                    self.device.cmd_pipeline_barrier(
+                        rt.cmd_buf,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[post_compute],
+                        &[],
+                        &[],
+                    );
+                    for i in 0..slots.len() {
+                        if !matches!(slots[i], BufferSlot::ReadOnly { .. }) {
+                            let region = vk::BufferCopy::default().size(slot_sizes[i]);
+                            self.device.cmd_copy_buffer(
+                                rt.cmd_buf,
+                                dev_lease.leased[i].buffer,
+                                lease.leased[i].buffer,
+                                &[region],
+                            );
+                        }
+                    }
+                    let d2h_barrier = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::HOST_READ);
+                    self.device.cmd_pipeline_barrier(
+                        rt.cmd_buf,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::HOST,
+                        vk::DependencyFlags::empty(),
+                        &[d2h_barrier],
+                        &[],
+                        &[],
+                    );
+                } else {
+                    let post_barrier = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::HOST_READ);
+                    self.device.cmd_pipeline_barrier(
+                        rt.cmd_buf,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::HOST,
+                        vk::DependencyFlags::empty(),
+                        &[post_barrier],
+                        &[],
+                        &[],
+                    );
+                }
                 self.device
                     .end_command_buffer(rt.cmd_buf)
                     .map_err(|e| format!("vkEndCommandBuffer failed: {}", e))?;
@@ -1474,6 +2315,134 @@ pub mod vulkan {
             let mut out = vec![0.0f32; gate.len()];
             self.dispatch_silu_mul_into(gate, up, &mut out)?;
             Ok(out)
+        }
+
+        /// Dispatches batch `Cl(2, 0)` planar multivector operators (`0..=4`) into `out`.
+        pub fn dispatch_cl2_batch_into(
+            &self,
+            a: &[[f32; 4]],
+            b: &[[f32; 4]],
+            op_code: u32,
+            out: &mut [[f32; 4]],
+        ) -> Result<(), String> {
+            let n_u32 = crate::gpu::common::validate_cl2_batch(a, b, op_code, out)?;
+            if n_u32 == 0 {
+                return Ok(());
+            }
+            let size = checked_buffer_size::<[f32; 4]>(a.len())?;
+            let b_slice = if b.is_empty() {
+                &[]
+            } else {
+                &b[..b.len().min(a.len())]
+            };
+            let pc = Cl2BatchPushConstants::new(n_u32, op_code);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(a),
+                    size,
+                },
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(b_slice),
+                    size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::Cl2Batch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
+        /// Dispatches batch Quaternion / DualQuaternion ops (`0=rotate, 1=mul, 2=dual_quat`) into `out`.
+        pub fn dispatch_quat_batch_into(
+            &self,
+            a: &[[f32; 4]],
+            b_flat: &[f32],
+            op_code: u32,
+            out: &mut [[f32; 4]],
+        ) -> Result<(), String> {
+            let n_u32 = crate::gpu::common::validate_quat_batch(a, b_flat, op_code, out)?;
+            if n_u32 == 0 {
+                return Ok(());
+            }
+            let a_size = checked_buffer_size::<[f32; 4]>(a.len())?;
+            let b_size = checked_buffer_size::<f32>(b_flat.len())?;
+            let pc = QuatBatchPushConstants::new(n_u32, op_code);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(a),
+                    size: a_size,
+                },
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(b_flat),
+                    size: b_size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::QuatBatch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
+        /// Dispatches batch Spacetime Algebra `Cl(1, 3)` ops (`0=interval_sq, 1=bilinear_covariants`) into `out`.
+        pub fn dispatch_sta_batch_into(
+            &self,
+            input: &[[f32; 8]],
+            op_code: u32,
+            out: &mut [[f32; 8]],
+        ) -> Result<(), String> {
+            let n_u32 = crate::gpu::common::validate_sta_batch(input, op_code, out)?;
+            if n_u32 == 0 {
+                return Ok(());
+            }
+            let size = checked_buffer_size::<[f32; 8]>(input.len())?;
+            let pc = StaBatchPushConstants::new(n_u32, op_code);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(input),
+                    size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::StaBatch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
+        /// Dispatches batch E8/D8 lattice projection and 8-pt FWHT (`0=E8, 1=D8, 2=FWHT8`) into `out`.
+        pub fn dispatch_quant_lattice_batch_into(
+            &self,
+            input: &[[f32; 8]],
+            op_code: u32,
+            out: &mut [[f32; 8]],
+        ) -> Result<(), String> {
+            let n_u32 = crate::gpu::common::validate_quant_lattice_batch(input, op_code, out)?;
+            if n_u32 == 0 {
+                return Ok(());
+            }
+            let size = checked_buffer_size::<[f32; 8]>(input.len())?;
+            let pc = QuantLatticeBatchPushConstants::new(n_u32, op_code);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(input),
+                    size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::QuantLatticeBatch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
         }
     }
 

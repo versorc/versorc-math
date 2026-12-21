@@ -32,6 +32,7 @@ pub use cayley_klein::*;
 pub use cga::*;
 pub use dod::*;
 pub use gpu::shaders::*;
+pub use gpu::universal::*;
 #[cfg(feature = "vulkan")]
 pub use gpu::vulkan::*;
 pub use kernels::*;
@@ -62,6 +63,7 @@ pub mod prelude {
     pub use crate::cga::*;
     pub use crate::dod::*;
     pub use crate::gpu::shaders::*;
+    pub use crate::gpu::universal::*;
     #[cfg(feature = "vulkan")]
     pub use crate::gpu::vulkan::*;
     pub use crate::kernels::*;

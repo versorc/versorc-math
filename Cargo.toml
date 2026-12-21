@@ -1,6 +1,6 @@
 [package]
 name = "versorc-math"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.87"
 authors = ["The VersorC Project Contributors <zeph.systems@proton.me>"]
@@ -17,6 +17,7 @@ exclude = [
     "vendor_reference/*",
     "explanations/*",
     "examples/plots/*",
+    "local_design/*",
     "issues/*",
     "data/*",
     "*.sp2bin",
@@ -31,6 +32,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"], optional = true }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "cublas", "nvrtc", "dynamic-loading", "cuda-12040"], optional = true }
 bytemuck = { version = "1.18", features = ["derive"], optional = true }
 pyo3 = { version = "0.26", features = ["extension-module"], optional = true }
 dashu-base = { version = "0.4", optional = true }
@@ -83,5 +85,7 @@ default = []
 serde = ["dep:serde"]
 bytemuck = ["dep:bytemuck"]
 vulkan = ["dep:ash", "bytemuck"]
+cuda = ["dep:cudarc", "bytemuck"]
+gpu-universal = ["vulkan", "cuda"]
 python = ["dep:pyo3"]
 audit = ["dep:dashu-base", "dep:dashu-float", "dep:rand_chacha", "dep:rand_core"]

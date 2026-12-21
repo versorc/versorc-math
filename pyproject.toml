@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "versorc-math"
-version = "0.2.1"
+version = "0.2.2"
 description = "Clifford Geometric Algebra, 64-byte DOP Versor Kernels, and High-Dimensional Quantization"
 readme = "README.md"
 authors = [{ name = "The VersorC Project Contributors", email = "zeph.systems@proton.me" }]
@@ -35,4 +35,4 @@ dev = ["pytest>=7.0", "numpy>=1.20", "maturin>=1.5,<2.0"]
 [tool.maturin]
 module-name = "versorc_math._versorc_math"
 python-source = "python"
-features = ["python", "vulkan"]
+features = ["python", "gpu-universal"]

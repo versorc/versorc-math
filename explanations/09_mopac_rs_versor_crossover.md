@@ -162,18 +162,18 @@ Wired into `mopac_core/src/solvation/cavity.rs` (`#[cfg(feature = "versor")]`) f
 
 Closing the end-to-end BOMD milestone on protonated **Oxytocin** (`C43H67N12O12S2+`, `136` atoms, `353` orbitals, `9,180` pairs including `S–S` $d$-orbitals; 2,000 steps $\times 0.5\text{ fs} = 1.0\text{ ps}$, `NvtCsvr 300 K`, `8` threads, `target-cpu=native`), `Cl3Rotor` moved from 2-center integral rotation into **nuclear gradient differentiation** (`mopac_core/src/gradients/local_cl3_dcart.rs`), paired with smooth True-SoA ALPB solvation (`solvation/gbsa.rs`) and `Subspace(3)` density extrapolation:
 
-### 10.1 End-to-End Throughput Progression vs. `xtb v6.8.0` (Intel MKL)
+### 10.1 End-to-End Throughput Progression vs. `xtb v6.8.0` (linked BLAS/LAPACK backend)
 
 | Milestone | Predictor / Solvation / `dcart` | Mean SCF/step | Profiled Steady-State | Unthrottled End-to-End | Peak RSS |
 | :--- | :--- | ---: | ---: | ---: | ---: |
 | Pre-Fix Baseline | `XL-K3` / COSMO unreg. / 6-pt FD | `6.93` | `884.42 ms/step` | `872.99 ms/step` | `95.88 MB` |
 | Frozen `baseline_v2` | `XL-K3` / COSMO $\mathcal{Cl}(4,1)$ reg. / 6-pt FD | `6.07` | `204.47 ms/step` | `220.75 ms/step` | `114.09 MB` |
-| Phase 1 (`ml-guess` audit) | `LocalNeural` ($r<4.5\text{ \AA}$) / COSMO | `7.50–11.65` *(cold `26→11.65`)* | *(40-step pilot)* | *(truncation floor `5` iters + COSMO jitter)* | — |
-| Phase 2 (`ALPB + sub3`) | `Subspace(3)` / **ALPB True-SoA** (`0.87 ms`) / 6-pt FD | **`3.087`** | `~85 ms/step` | `84.7–91.1 ms/step` | **`95.94 MB`** |
-| **Phase 3 (`+ Cl3Rotor dcart`)** | `Subspace(3)` / **ALPB True-SoA** (`0.95 ms`) / **`Cl3Rotor` Lie + 2-pt** (`5.00 ms`) | **`3.087`** | **`62.35 ms/step`** | **`74.78 ms/step` med** (`66.95` min) | **`98.51 MB`** |
-| SOTA Rival: `xtb v6.8.0` | SCC (`acc=2.0`) / ALPB water / analytical (MKL) | — | — | `87.59 ms/step` | `106.70 MB` |
+| Iteration 1 (`ml-guess` audit) | `LocalNeural` ($r<4.5\text{ \AA}$) / COSMO | `7.50–11.65` *(cold `26→11.65`)* | *(40-step pilot)* | *(truncation floor `5` iters + COSMO jitter)* | — |
+| Iteration 2 (`ALPB + sub3`) | `Subspace(3)` / **ALPB True-SoA** (`0.87 ms`) / 6-pt FD | **`3.087`** | `~85 ms/step` | `84.7–91.1 ms/step` | **`95.94 MB`** |
+| **Iteration 3 (`+ Cl3Rotor dcart`)** | `Subspace(3)` / **ALPB True-SoA** (`0.95 ms`) / **`Cl3Rotor` Lie + 2-pt** (`5.00 ms`) | **`3.087`** | **`62.35 ms/step`** | **`74.78 ms/step` med** (`66.95` min) | **`98.51 MB`** |
+| Reference runtime: `xtb v6.8.0` | SCC (`acc=2.0`) / ALPB water / analytical | — | — | `87.59 ms/step` | `106.70 MB` |
 
-*(Laptop thermal-throttling note: during the continuous 2,000-step Phase 3 trajectory immediately after a 29 s release build, 166/500 blocks ran unthrottled at `74.78 ms/step` median / `66.95 ms/step` min, while 334/500 blocks experienced Intel PL1 thermal throttling giving `680.54 s` total wall time.)*
+*(Thermal-throttling note: during the continuous 2,000-step Iteration 3 trajectory immediately after a 29 s release build, 166/500 blocks ran unthrottled at `74.78 ms/step` median / `66.95 ms/step` min, while 334/500 blocks experienced CPU PL1 power-limit throttling giving `680.54 s` total wall time.)*
 
 ### 10.2 `Cl3Rotor` Analytical Transverse `dcart` & Two Resolved Numerical Bugs
 
@@ -182,8 +182,8 @@ Closing the end-to-end BOMD milestone on protonated **Oxytocin** (`C43H67N12O12S
   - **PM6 + ALPB:** $\max|\Delta\mathbf{g}| =$ **`7.894e-7 kcal/(mol·Å)`** (`RMS = 1.583e-7`; `28.3×` more accurate than 6-pt $\delta=10^{-4}$'s `2.237e-5` truncation error).
   - **PM7 + ALPB:** $\max|\Delta\mathbf{g}| =$ **`6.977e-7 kcal/(mol·Å)`** (`RMS = 1.563e-7`; `30.1×` more accurate).
   - **`dcart` latency (20 reps, 8 threads):** `27.236 ms →` **`5.002 ms`** (**`5.44×`** speedup).
-  - **2,000-step (1.0 ps) trajectory parity (Phase 2 6-pt vs. Phase 3 `Cl3Rotor`):** `1.91e-6 Å` at `20 fs`, **`3.41e-4 Å`** at `1,000 fs`; identical `6,189` SCF iterations, `T = 296.06 ± 21.30 K`, $d(\text{S}_1\text{–S}_6) = 2.0706 \pm 0.0339\text{ \AA}$, and Mulliken sulfur swings $\Delta q(\text{S}_1) = 0.456\,e$, $\Delta q(\text{S}_6) = 0.307\,e$.
-- **Two pre-existing bugs caught & fixed during Phase 3 auditing:**
+  - **2,000-step (1.0 ps) trajectory parity (Iteration 2 6-pt vs. Iteration 3 `Cl3Rotor`):** `1.91e-6 Å` at `20 fs`, **`3.41e-4 Å`** at `1,000 fs`; identical `6,189` SCF iterations, `T = 296.06 ± 21.30 K`, $d(\text{S}_1\text{–S}_6) = 2.0706 \pm 0.0339\text{ \AA}$, and Mulliken sulfur swings $\Delta q(\text{S}_1) = 0.456\,e$, $\Delta q(\text{S}_6) = 0.307\,e$.
+- **Two pre-existing bugs resolved during Iteration 3 verification:**
   1. **`Cl3Rotor::mopac_pd_from_vec_with_r` ([`src/rotor_basis.rs`](../src/rotor_basis.rs)):** Previously, `mopac_core`'s `DOrbitalRotation3D::new_versor` called `mopac_p_from_vec_with_r` (which includes the `dz == 0` planar gauge) and `mopac_d_from_vec_with_r` (branchless gauge) separately, causing up to a $180^\circ$ azimuthal $SO(2)$ gauge mismatch between $p$ and $d$ cross-terms when `dz == 0` (`0.2836 kcal/(mol·Å)` error on planar `S–H`). Fusing both matrices from a single zero-`sqrt` frame in `mopac_pd_from_vec_with_r` eliminated the mismatch (`0.2836 → 1.612e-7 kcal/(mol·Å)`) and removed a redundant `p`-frame evaluation.
   2. **`fill_aux_b` small-$|\beta|$ cancellation (`mopac_core/src/integrals/overlap.rs`):** Upward recurrence lost ~10 digits on PM6 `C(2s)–N(2p)` peptide bonds ($|\beta| \approx 0.06$), injecting `2.57e-3 kcal/(mol·Å)` noise even into 6-point `dcart`. Replacing $|\beta| \le 3.5$ with a same-sign convergent Taylor series restored full 53-bit `f64` precision (`3.62e-2 → 7.89e-7 kcal/(mol·Å)`).
-- **Large-protein companion ($N_{\text{orb}} \ge 1{,}500$):** Together with the merged $O(N)$ block-sparse SP2 solver in [`10_hyperbolic_sp2_mvp.md`](./10_hyperbolic_sp2_mvp.md) (up to `15.01×` over `faer_MT` at `4,506` orbitals), `versorc-math` now covers both small/medium peptide BOMD (beating `xtb`) and linear-scaling large biomolecules.
+- **Large-protein companion ($N_{\text{orb}} \ge 1{,}500$):** Together with the merged $O(N)$ block-sparse SP2 solver in [`10_hyperbolic_sp2_mvp.md`](./10_hyperbolic_sp2_mvp.md) (up to `15.01×` over `faer_MT` at `4,506` orbitals), `versorc-math` covers both small/medium peptide BOMD (lower unthrottled median per-step latency than `xtb` on this host) and linear-scaling large biomolecules.

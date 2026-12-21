@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "versorc-math: High-Performance Clifford Geometric Algebra, 64-Byte DOP Kernels, and Versor Quantization Engine"
+title: "versorc-math: Clifford Geometric Algebra, 64-Byte DOP Kernels, and Versor Quantization Engine"
 message: "If you use versorc-math in academic research, benchmarks, or production software, please cite it using this metadata."
 type: software
 authors:
@@ -9,8 +9,8 @@ repository-code: "https://github.com/versorc/versorc-math"
 url: "https://github.com/versorc/versorc-math"
 doi: "10.5281/zenodo.24153329"
 license: "Apache-2.0"
-version: "0.2.1"
-date-released: "2026-12-15"
+version: "0.2.2"
+date-released: "2026-12-21"
 keywords:
   - geometric-algebra
   - clifford-algebra
