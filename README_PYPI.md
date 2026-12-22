@@ -3,9 +3,21 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/versorc/versorc-math/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/versorc-math.svg?color=blue&label=pypi)](https://pypi.org/project/versorc-math/)
 [![Python](https://img.shields.io/pypi/pyversions/versorc-math.svg?color=blue&label=python)](https://pypi.org/project/versorc-math/)
+[![Crates.io](https://img.shields.io/crates/v/versorc-math.svg?color=orange&label=crates.io)](https://crates.io/crates/versorc-math)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24153329.svg)](https://doi.org/10.5281/zenodo.24153329)
+[![CI](https://github.com/versorc/versorc-math/actions/workflows/ci.yml/badge.svg)](https://github.com/versorc/versorc-math/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
+[![GPU: CUDA & Vulkan Slang AOT](https://img.shields.io/badge/Compute-CUDA%20%7C%20Vulkan%20(Slang%20AOT)-green.svg)](https://github.com/versorc/versorc-math)
 
-Native PyO3 bindings for **Clifford Geometric Algebra**, **64-byte fixed-point versor kernels (`VrcLine64`, `VrcQuire64`)**, **branchless `Cl3Rotor`**, **O(N) BCSR `solve_sp2_dense`**, **high-precision hyperbolic geometry (`PoincarePoint64`)**, and **Universal GPU compute (`Slang AOT`: CUDA PTX/NVRTC + Vulkan SPIR-V + CPU-SIMD fallback)**. Ships with **zero mandatory runtime dependencies**, PEP 3118 zero-copy buffers (`numpy.asarray(...)` compatible when NumPy is installed), and PEP 561 type stubs (`py.typed` + `_versorc_math.pyi`).
+Native PyO3 bindings for **Clifford Geometric Algebra**, **64-byte fixed-point versor kernels (`VrcLine64`, `VrcQuire64`)**, **branchless `Cl3Rotor`**, **O(N) BCSR `solve_sp2_dense`**, **high-precision hyperbolic geometry (`PoincarePoint64`)**, and **Universal GPU compute (`Slang AOT`: CUDA PTX/NVRTC + Vulkan SPIR-V 1.3 + CPU-SIMD fallback)**. Ships with **zero mandatory runtime dependencies**, PEP 3118 zero-copy buffers (`numpy.asarray(...)` compatible when NumPy is installed), and PEP 561 type stubs (`py.typed` + `_versorc_math.pyi`).
+
+## Overview & Design Scope
+
+`versorc-math` exposes a Rust-backed geometric algebra, fixed-point, quantum-chemistry, and GPU compute core directly to Python (`>=3.9`) without bundling NumPy, PyTorch, or visualization frameworks:
+
+- **Zero-copy interoperability:** Contiguous `VersorBufferF32` / `VersorBufferI32` views implement PEP 3118 (`memoryview` and `numpy.asarray(...)` without copies), while CUDA-resident `DeviceBufferF32` handles expose `__cuda_array_interface__`.
+- **Safe universal GPU dispatch:** All 12 Slang AOT kernels run via `UniversalComputeContext` (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using dynamic loading; missing GPU drivers emit a `UserWarning` and fall back cleanly (or raise `RuntimeError` with `strict=True`).
+- **Built-in discovery & verification:** Use `versorc_math.catalog()` to inspect the 36 exported symbols and `versorc_math.audit.run_gpu_audit(...)` to execute the 76-case default audit suite (60 domain oracles, 12 seeded fuzz checks, 4 contract checks).
 
 - **Full architecture, visual gallery, literature, and benchmarks:** [GitHub Repository](https://github.com/versorc/versorc-math)
 - **Rust crate & feature flags:** [crates.io (`versorc-math`)](https://crates.io/crates/versorc-math) · [docs.rs](https://docs.rs/versorc-math) · [README_CRATES.md](https://github.com/versorc/versorc-math/blob/main/README_CRATES.md)

@@ -68,7 +68,7 @@ versorc-math/
 │   │   ├── e8.rs            # 240 minimal roots and Conway-Sloane O(8) decoder
 │   │   └── eisenstein.rs    # 3D Eisenstein A3 / FCC close-packed lattice & O(1) CVP
 │   ├── poincare/
-│   │   ├── mod.rs           # Hyperbolic geometry in Poincare Ball B^d (zero-alloc batch keys)
+│   │   ├── mod.rs           # Hyperbolic geometry in Poincare Ball B^d (PoincarePoint, PoincarePoint64)
 │   │   └── cayley_klein.rs  # Continuous curvature CayleyKleinSpace
 │   ├── quantization/
 │   │   ├── clifford_3bit.rs     # Cache-line aligned 3-bit Lloyd-Max (4.00 bpw)
@@ -83,11 +83,14 @@ versorc-math/
 │   ├── reduction/
 │   │   ├── mod.rs
 │   │   └── cartan_dieudonne.rs # Orthogonal matrix factorizer into 1-versors
-│   ├── gpu/                 # Embedded SPIR-V shaders & optional Vulkan compute engine
-│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings
+│   ├── gpu/
+│   │   ├── mod.rs           # Vulkan compute engine & persistent VulkanRawBuffer batching
+│   │   ├── shaders.rs       # Embedded Slang AOT SPIR-V, CUDA PTX, NVRTC kernels & push constants
+│   │   └── universal.rs     # UniversalComputeContext (CUDA -> Vulkan -> CPU-SIMD fallback)
+│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings (36 exported symbols)
 │   ├── serde_interop.rs     # Optional serde JSON null <-> f32::NAN helpers
-│   └── audit/               # Optional 256-bit oracle & 6-regime Cl3Rotor audit suite
-├── shaders/                 # Precompiled SPIR-V 1.1+ Vulkan compute kernels
-├── benches/                 # Criterion & hardware benchmarks (CPU, Vulkan, SP2 scaling)
-└── tests/                   # Integration test battery (31 ground-truth & regression suites)
+│   └── audit/               # Optional 256-bit oracle, Cl3Rotor, Poincare & GPU audit suite
+├── shaders/                 # 12 Slang AOT kernels: slang/, SPIR-V 1.3 (*.spv), ptx/ (PTX + NVRTC)
+├── benches/                 # Criterion & hardware benchmarks (7 suites: CPU, Vulkan, SP2 scaling)
+└── tests/                   # Integration test battery (35 ground-truth, GPU & regression suites)
 ```

@@ -150,8 +150,8 @@ sphere = CgaSphere(0.0, 0.0, 0.0, radius=2.0)
 p = CgaPoint(3.6, 0.0, 0.0)
 p_inv = sphere.invert_in_sphere(p)  # Distance maps to R^2 / 3.6 = 1.111
 
-# Intersection circle with horizontal cutting plane z = 0.8
-circle = CgaCircle.from_sphere_plane(sphere, plane_normal=[0.0, 0.0, 1.0], plane_d=-0.8)
+# Intersection circle with horizontal cutting plane z = 0.8 (n.x - d = 0)
+circle = CgaCircle.from_sphere_plane(sphere, plane_normal=[0.0, 0.0, 1.0], plane_d=0.8)
 print(f"Circle Radius: {circle.radius:.3f}, Area: {circle.area:.2f}")
 ```
 
@@ -402,7 +402,7 @@ cargo test --release --test test_quantization_static_benchmark -- --nocapture
 
 `versorc-math` maintains all 12 compute kernels as single-source Slang modules under `shaders/slang/`, compiled ahead-of-time via `shaders/slang/compile_all.sh` and embedded directly in Rust with `include_bytes!` / `include_str!` (zero `libslang.so` runtime dependency; legacy `.comp`/`.glsl` sources are archived in `shaders/legacy_glsl/`):
 
-- **SPIR-V (`shaders/*.spv`, validated against Vulkan 1.1):** Vulkan 1.1+ capable discrete and integrated GPUs on Linux and Windows, and macOS via MoltenVK (`VK_KHR_portability_enumeration` / `VK_KHR_portability_subset` enabled dynamically when advertised).
+- **SPIR-V 1.3 (`shaders/*.spv`, validated against Vulkan 1.1):** Vulkan 1.1+ capable discrete and integrated GPUs on Linux and Windows, and macOS via MoltenVK (`VK_KHR_portability_enumeration` / `VK_KHR_portability_subset` enabled dynamically when advertised).
 - **CUDA PTX (`shaders/ptx/*.ptx`) + NVRTC fallback (`shaders/ptx/*.kernel.cu` + `slang_cuda_prelude.cuh`):** CUDA-capable GPUs (SM 7.5+) via `cudarc` `dynamic-loading`, with `SmartCudaBuffer` adaptive memory management and automatic NVRTC compilation when a host CUDA driver is older than the embedded PTX version.
 - **CPU SIMD Fallback (`ComputeBackendKind::CpuFallback`):** Automatic fallback when no GPU backend is available.
 
@@ -446,7 +446,7 @@ At `N=524,288` after replacing per-call input copies with zero-copy PEP 3118 bor
 | `sta_batch` cov | **4.225** | 7.953 | 6.054 | — | 47.433 |
 | `silu_mul -> vec_add -> rmsnorm` (3 ops, 0 copies) | — | — | — | 1.310 | — |
 
-*(Single-workgroup 128-thread `rmsnorm` accounts for ~1.27 ms of the `N=524,288` 3-op chain; `DeviceBufferF32` uses `SmartCudaBuffer` VRAM on CUDA with `vram_delta_bytes = 0` across 256 iterations in `test_gpu_audit`, persistent `DEVICE_LOCAL`/UMA buffers on Vulkan, and host memory on CPU with `is_on_gpu() == False`. All GPU kernels stay within `1.93e-05` max relative error — `<= 3.42e-06` for 11 of 12 kernels — against `numpy.float64`.)*
+*(In this earlier `N=524,288` run, pre-upgrade single-workgroup 128-thread `rmsnorm` accounted for ~1.27 ms of the 3-op chain; `v0.2.2` upgrades `rmsnorm` to 256 threads in the table below. `DeviceBufferF32` uses `SmartCudaBuffer` VRAM on CUDA with `vram_delta_bytes = 0` across 256 iterations in `test_gpu_audit`, persistent `DEVICE_LOCAL`/UMA buffers on Vulkan, and host memory on CPU with `is_on_gpu() == False`. All GPU kernels stay within `1.93e-05` max relative error — `<= 3.42e-06` for 11 of 12 kernels — against `numpy.float64`.)*
 
 ### Persistent VRAM Dispatch Comparison (`DeviceBufferF32`, `N=65,536`, v0.2.2)
 

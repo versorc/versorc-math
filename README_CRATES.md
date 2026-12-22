@@ -3,10 +3,22 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/versorc/versorc-math/blob/main/LICENSE)
 [![Crates.io](https://img.shields.io/crates/v/versorc-math.svg?color=orange&label=crates.io)](https://crates.io/crates/versorc-math)
 [![Crates.io Downloads](https://img.shields.io/crates/d/versorc-math.svg?color=orange&label=crates.io%20downloads)](https://crates.io/crates/versorc-math)
+[![PyPI](https://img.shields.io/pypi/v/versorc-math.svg?color=blue&label=pypi)](https://pypi.org/project/versorc-math/)
 [![Documentation](https://img.shields.io/docsrs/versorc-math.svg?color=green&label=docs.rs)](https://docs.rs/versorc-math)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24153329.svg)](https://doi.org/10.5281/zenodo.24153329)
+[![CI](https://github.com/versorc/versorc-math/actions/workflows/ci.yml/badge.svg)](https://github.com/versorc/versorc-math/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
+[![GPU: CUDA & Vulkan Slang AOT](https://img.shields.io/badge/Compute-CUDA%20%7C%20Vulkan%20(Slang%20AOT)-green.svg)](https://github.com/versorc/versorc-math)
 
-Pure-Rust **Clifford Geometric Algebra**, **64-byte DOP Versor Kernels (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, **branchless `Cl3Rotor` & `CgaSphere64` primitives**, **O(N) BCSR Niklasson SP2 spectral purification**, **geometric quantization**, and an opt-in **Universal GPU (`Slang AOT`: Vulkan SPIR-V + CUDA PTX/NVRTC + CPU SIMD fallback)** layer. Zero required runtime dependencies.
+Pure-Rust **Clifford Geometric Algebra**, **64-byte DOP Versor Kernels (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, **branchless `Cl3Rotor` & `CgaSphere64` primitives**, **O(N) BCSR Niklasson SP2 spectral purification**, **geometric quantization**, and an opt-in **Universal GPU (`Slang AOT`: Vulkan SPIR-V 1.3 + CUDA PTX/NVRTC + CPU SIMD fallback)** layer. Zero required runtime dependencies.
+
+## Overview & Design Scope
+
+`versorc-math` is built as a low-level, zero-dependency mathematical core (`edition 2021`, MSRV `1.87`) designed to embed cleanly inside simulation engines, quantum chemistry codes, robotics stacks, and LLM inference runtimes:
+
+- **Predictable layout & safe SIMD:** Cache-line aligned `#[repr(C, align(64))]` SoA types (`VrcLine64`, `VrcBlock64`, `VrcQuire64`, `AlignedVec64`) paired with runtime-dispatched AVX2/FMA `*_auto` wrappers and portable scalar fallbacks.
+- **Audited numerical scope:** Verified against 256-bit `dashu-float` oracles (`--features audit` for `Cl3Rotor` and `PoincarePoint` / `PoincarePoint64`), `faer` symmetric EVD (`sp2`: `11.10x` speedup at `4,506` orbitals with default `tau = 1e-9`), and IEEE 754 baselines (`glam` / `nalgebra` / `wide`).
+- **Explicit boundaries:** `sp2` currently targets gapped/insulating systems (`converged = false` without `NaN` on exact zero-gap degeneracy); live GPU parity runs on local Vulkan/CUDA hardware while CI checks SPIR-V 1.3/Vulkan 1.1 validation, PTX/NVRTC artifacts, and cross-platform compilation.
 
 - **Full architecture, visual gallery, literature, and benchmarks:** [GitHub Repository](https://github.com/versorc/versorc-math)
 - **Python bindings & recipes:** [PyPI (`versorc-math`)](https://pypi.org/project/versorc-math/) · [README_PYPI.md](https://github.com/versorc/versorc-math/blob/main/README_PYPI.md)

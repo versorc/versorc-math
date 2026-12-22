@@ -4,9 +4,10 @@
 # ============================================================================
 """Reusable domain audit across all 12 Slang AOT GPU kernels (13 Python methods).
 
-Runs 5 mathematically representative checks per kernel (60 cases total) directly
-against any selected backend (`"cpu"`, `"vulkan"`, `"cuda"`, `"auto"`,
-`"prefer_vulkan"`, or `"available"` / `"all"`), verifying both:
+Runs 76 checks by default (60 domain oracles, 12 seeded fuzz checks, and 4
+contract checks: invalid inputs, NaN/Inf propagation, non-contiguous NumPy views,
+and repeatability soak) directly against any selected backend (`"cpu"`, `"vulkan"`,
+`"cuda"`, `"auto"`, `"prefer_vulkan"`, or `"available"` / `"all"`), verifying both:
   1. An independent float64 / algebraic invariant oracle on every backend.
   2. Cross-backend parity against a chosen reference backend (default `"cpu"`).
 

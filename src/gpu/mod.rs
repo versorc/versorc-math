@@ -2798,7 +2798,7 @@ pub mod vulkan {
                 BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
             ];
 
-            // Single-workgroup subgroup reduction inside rmsnorm.comp (local_size_x = 128).
+            // Single-workgroup subgroup reduction inside rmsnorm.slang (numthreads = 256).
             self.execute_kernel(
                 ComputeKernel::RmsNorm,
                 &mut slots,
