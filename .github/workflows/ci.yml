@@ -14,10 +14,10 @@ jobs:
     name: Format, Clippy, SPIR-V, Feature Matrix & Hygiene
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -130,7 +130,7 @@ jobs:
     name: Rust Core Integration Suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -156,7 +156,7 @@ jobs:
       matrix:
         os: [ macos-15, windows-latest ]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Check universal GPU compilation without CUDA toolkit
         run: cargo check --locked --features gpu-universal --all-targets
@@ -165,10 +165,10 @@ jobs:
     name: Python PEP 3118 Suite (Zero-Dep & Optional NumPy Interop)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
