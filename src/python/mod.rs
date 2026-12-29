@@ -5102,6 +5102,15 @@ impl PyVrcQuire64 {
 
     #[staticmethod]
     fn dot_f32_exact(py: Python<'_>, a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<f64> {
+        Ok(Self::dot_f32_exact_checked(py, a, b)?.0)
+    }
+
+    #[staticmethod]
+    fn dot_f32_exact_checked(
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+    ) -> PyResult<(f64, u8)> {
         with_f32_slice_1d(py, a, |sa| {
             with_f32_slice_1d(py, b, |sb| {
                 if sa.len() != sb.len() {
@@ -5111,7 +5120,7 @@ impl PyVrcQuire64 {
                         sb.len()
                     )));
                 }
-                Ok(VrcQuire64::dot_f32_exact(sa, sb))
+                Ok(VrcQuire64::dot_f32_exact_checked(sa, sb))
             })
         })
     }
@@ -5119,6 +5128,11 @@ impl PyVrcQuire64 {
     #[staticmethod]
     fn sum_f64_exact(values: Vec<f64>) -> f64 {
         VrcQuire64::sum_f64_exact(&values)
+    }
+
+    #[staticmethod]
+    fn sum_f64_exact_checked(values: Vec<f64>) -> (f64, u8) {
+        VrcQuire64::sum_f64_exact_checked(&values)
     }
 }
 

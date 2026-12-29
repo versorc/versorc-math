@@ -174,6 +174,18 @@ class TestStatManifoldAndLatentBindings(unittest.TestCase):
         self.assertTrue(math.isclose(mu, 2e120, rel_tol=1e-12))
         self.assertTrue(math.isclose(sigma, 1e120, rel_tol=1e-12))
 
+        # Checked VrcQuire64 static reductions expose meta_flags explicitly.
+        s_ok, f_ok = vm.VrcQuire64.sum_f64_exact_checked([1e20, 1.0, -1e20])
+        self.assertEqual(s_ok, 1.0)
+        self.assertEqual(f_ok, 0)
+        _, f_drop = vm.VrcQuire64.sum_f64_exact_checked([1e-100])
+        self.assertEqual(f_drop, sm.VRC_META_PRECISION_DROP)
+        d_ok, df_ok = vm.VrcQuire64.dot_f32_exact_checked(
+            array.array("f", [1.0, 2.0, 3.0]), array.array("f", [4.0, 5.0, 6.0])
+        )
+        self.assertEqual(d_ok, 32.0)
+        self.assertEqual(df_ok, 0)
+
         # Auto-scaled Quire covers tiny (1e-24) and huge (1e120) scales without drop or saturation.
         mu_t, sd_t = sm.exact_moments_auto_scaled([4.58e-24, 9.16e-24, 1.374e-23], ddof=1)
         self.assertTrue(math.isclose(mu_t, 9.16e-24, rel_tol=1e-12))

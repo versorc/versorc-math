@@ -27,7 +27,7 @@ Pure-Rust **Clifford Geometric Algebra**, **64-byte DOP Versor Kernels (`VrcLine
 
 ```toml
 [dependencies]
-versorc-math = "0.2.2"
+versorc-math = "0.2.5"
 ```
 
 | Feature | Optional Crates | Capability |
@@ -98,9 +98,13 @@ let res = solve_sp2_bcsr(&fock, &offsets, 6, 3, &Sp2Config::default());
 assert!(res.diagnostics.converged);
 ```
 
-### 4. High-Precision Hyperbolic Geometry (`PoincarePoint64`) & Fixed `v0.2.2` Conventions
+### 4. High-Precision Hyperbolic Geometry (`PoincarePoint64`), `v0.2.2` Conventions & `v0.2.5` Modules
 
-- `PoincarePoint64` uses factored `(1.0 - ||u||) * (1.0 + ||u||)` and `2.0 * asinh(...)` to maintain `rel = 0.00e0` against a 256-bit oracle up to `||u|| = 1 - 10^-12`.
+- `PoincarePoint64` uses factored `(1.0 - ||u||) * (1.0 + ||u||)`, `2.0 * asinh(...)`, `exp_map`/`log_map`, `geodesic_arc`, and `karcher_mean_with_report` (`rel = 0.00e0` up to `||u|| = 1 - 10^-12`).
+- `stat_manifold`: Fisher-Rao univariate/diagonal Gaussian, Cauchy, and Exponential manifolds with `exact_moments_auto_scaled` (`VrcQuire64` binary prescaling at `base_exp = -224`), `changepoint_disjoint`, and checked boundary constructors.
+- `manifold_grid`: NaN-masked 2D discrete derivatives (`is_interior_stencil`), Monge-patch `K`/`H` curvature, `pullback_metric_2d`, and steepest-descent basins with `FlowTermination`.
+- `latent_geometry`: Scale-invariant Jacobi EVD / RSVD, `fast_spectral_ranks`, `linear_cka_unbiased`, PSD-checked `bures_wasserstein_distance_sq`, `rate_distortion_profile`, `intrinsic_dim_twonn`, and `analyze_layer_attractors`.
+- `VrcQuire64::dot_f32_exact_checked` / `sum_f64_exact_checked` return `(f64, u8)` to expose `VRC_META_PRECISION_DROP` and `VRC_META_SATURATED`.
 - `CayleyKleinSpace::geodesic_distance` is continuous across `|tau| = 1e-7` (matching `conformal_factor(0) == 2.0`).
 - `CgaCircle::from_sphere_plane_intersection` obeys `n . x - d = 0` consistently with `CgaPlane::plane` and Lorentzian `inner_product`.
 

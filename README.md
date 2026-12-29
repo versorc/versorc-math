@@ -33,7 +33,7 @@
 
 Released under the **Apache License 2.0**.
 
-### Architecture & Live Verification (`v0.2.2`)
+### Architecture & Live Verification (`v0.2.5`)
 
 | 1. Mathematical Milestones | 2. Hardware Orchestration | 3. Empirical Verification |
 | :---: | :---: | :---: |
@@ -258,7 +258,7 @@ See the dedicated Rust guide and feature matrix in [README_CRATES.md](https://gi
 
 ```toml
 [dependencies]
-versorc-math = "0.2.2"
+versorc-math = "0.2.5"
 # Optional features: "gpu-universal", "vulkan", "cuda", "python", "bytemuck", "serde", "audit"
 ```
 
@@ -340,7 +340,7 @@ In addition to fixed-point DOP kernels and LLM quantization, `versorc-math` prov
 
 | Target Ecosystem | Integration Path | Key Primitive / ABI |
 | :--- | :--- | :--- |
-| **Rust Crates & Engines** | `versorc-math = "0.2.2"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `PoincarePoint64`, `BcsrBlockMatrix`) |
+| **Rust Crates & Engines** | `versorc-math = "0.2.5"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `PoincarePoint64`, `BcsrBlockMatrix`, `stat_manifold`, `manifold_grid`, `latent_geometry`) |
 | **C / C++ / Simulators** | Shared/static library (`cdylib` / `staticlib`) + `cbindgen` | `VrcLine64`, `VrcRotor3DBatch8`, `VrcVec3Batch8` are `#[repr(C)]` (`align(64)`) for zero-copy FFI |
 | **Python / NumPy / PyTorch** | Native wheel via `pip install versorc-math` (PyO3 + Maturin) | Zero-copy PEP 3118 `VersorBufferF32` compatible with `numpy.asarray(...)` |
 | **Universal GPU Pipelines** | `features = ["gpu-universal"]` (or `"cuda"` / `"vulkan"`) | Single-source `.slang` AOT (`SPIR-V` + `PTX` + NVRTC fallback) with `UniversalComputeContext` & `SmartCudaBuffer` |
@@ -483,7 +483,8 @@ python -m versorc_math.audit --backends all --reference cpu
 
 To maintain strict scientific transparency, `versorc-math` distinguishes explicitly between mathematical regimes that are empirically verified today and boundary regimes that remain outside current standalone test coverage:
 
-### Empirically Verified Domains (`v0.2.2`)
+### Empirically Verified Domains (`v0.2.2`–`v0.2.5`)
+- **Statistical Manifolds, 2D Grids & Latent Geometry (`v0.2.5`):** Pure-Rust, zero-dependency `stat_manifold` (`GaussianManifoldPoint64`, `FisherTrajectory64`, `changepoint_disjoint`, `CauchyManifoldPoint64`, `ExponentialManifold1D`, `DiagGaussianManifold64`, `exact_moments_auto_scaled`, `from_moments_checked`/`from_params_checked`), `manifold_grid` (`ManifoldGrid2D`, `is_interior_stencil`, `FlowTermination`, `pullback_metric_2d`), and `latent_geometry` (`effective_rank_*`, `fast_spectral_ranks`, `linear_cka` / `linear_cka_unbiased`, `bures_wasserstein_distance_sq` with relative PSD guards, `rate_distortion_profile`, `analyze_layer_attractors`, `intrinsic_dim_twonn`), all exposed through strict zero-copy PyO3 bindings (`VersorBufferF64`, `QuirePrecisionError`, `.pyi` stubs). Checked `VrcQuire64::{dot_f32_exact_checked, sum_f64_exact_checked}` return `(value, meta_flags)` without discarding status flags.
 - **Clifford Algebra Axioms & Signatures:** $\mathrm{Cl}(p,q,r)$ grade/sign identities, PGA rigid motors (including ideal points $w=0$), CGA $\mathrm{Cl}(4,1)$ sphere meets, STA Lounesto spinor classes, and Cayley–Klein dual reflections (`test_clifford_axioms`, `test_pga3d`, `test_cga3d`, `test_sta`, `test_cayley_klein_ga`).
 - **Full $S^2$ & Antiparallel South-Pole Singularity (`Cl3Rotor`):** Audited across Fibonacci $S^2$, logarithmic polar sweeps ($\theta = \pi - 10^{-k}$, $k=1..16$), `ChaCha8` random samples, exact meridian tangent-frame continuity (`p[0]`/`p[1]`/`p[2]`: `versor_err = 5.551e-16` vs `classic_jump = 2.000e0`), and $L=1/L=2$ orthogonality against a 256-bit `dashu-float` oracle (`test_rotor_audit`: median `1 ULP`, max `6 ULPs`, `6/6` checks `true`).
 - **Poincaré Ball Boundary (`f32` `||x|| = 1 - 10^-k`, $k=1..7$, and `f64` `PoincarePoint64`, $k=1..12$):** Audited against a 256-bit `dashu-float` oracle (`test_poincare_boundary_audit`) with cancellation-free `2 * asinh(...)` distance and matching CPU/Vulkan/CUDA boundary clamps (`1 - 1e-5` in `f32`, `rel <= 4.96e-6` up to `k = 5`). In `f64`, `PoincarePoint64` (factored `(1 - ||u||)(1 + ||u||)`) achieves `rel = 0.00e0` and `mobius_L2 <= 2.22e-16` across `k = 1..12`.
@@ -519,7 +520,7 @@ If you utilize `versorc-math` in your research, academic publications, or open-s
   title        = {versorc-math: Clifford Geometric Algebra and Versor Quantization Engine},
   year         = 2026,
   publisher    = {Zenodo},
-  version      = {0.2.2},
+  version      = {0.2.5},
   doi          = {10.5281/zenodo.24153329},
   url          = {https://github.com/versorc/versorc-math}
 }

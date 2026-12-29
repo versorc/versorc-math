@@ -403,22 +403,36 @@ impl VrcQuire64 {
     /// IEEE-754 summation order artifacts.
     #[inline]
     pub fn dot_f32_exact(a: &[f32], b: &[f32]) -> f64 {
+        Self::dot_f32_exact_checked(a, b).0
+    }
+
+    /// Checked variant of `dot_f32_exact` returning `(value, meta_flags)` so callers can
+    /// detect `VRC_META_PRECISION_DROP` or `VRC_META_SATURATED` explicitly.
+    #[inline]
+    pub fn dot_f32_exact_checked(a: &[f32], b: &[f32]) -> (f64, u8) {
         assert_eq!(a.len(), b.len(), "dot_f32_exact slice length mismatch");
         let mut q = Self::new();
         for (&av, &bv) in a.iter().zip(b.iter()) {
             q.accumulate_f64((av as f64) * (bv as f64));
         }
-        q.to_f64()
+        (q.to_f64(), q.meta)
     }
 
     /// Exact 448-bit cancellation-free sum oracle over an `f64` slice.
     #[inline]
     pub fn sum_f64_exact(vals: &[f64]) -> f64 {
+        Self::sum_f64_exact_checked(vals).0
+    }
+
+    /// Checked variant of `sum_f64_exact` returning `(value, meta_flags)` so callers can
+    /// detect `VRC_META_PRECISION_DROP` or `VRC_META_SATURATED` explicitly.
+    #[inline]
+    pub fn sum_f64_exact_checked(vals: &[f64]) -> (f64, u8) {
         let mut q = Self::new();
         for &v in vals {
             q.accumulate_f64(v);
         }
-        q.to_f64()
+        (q.to_f64(), q.meta)
     }
 
     /// Converts the exact 448-bit super-accumulator once at the end of a reduction to `f64`.

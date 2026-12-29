@@ -17,7 +17,8 @@ Native PyO3 bindings for **Clifford Geometric Algebra**, **64-byte fixed-point v
 
 - **Zero-copy interoperability:** Contiguous `VersorBufferF32` / `VersorBufferI32` views implement PEP 3118 (`memoryview` and `numpy.asarray(...)` without copies), while CUDA-resident `DeviceBufferF32` handles expose `__cuda_array_interface__`.
 - **Safe universal GPU dispatch:** All 12 Slang AOT kernels run via `UniversalComputeContext` (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using dynamic loading; missing GPU drivers emit a `UserWarning` and fall back cleanly (or raise `RuntimeError` with `strict=True`).
-- **Built-in discovery & verification:** Use `versorc_math.catalog()` to inspect the 36 exported symbols and `versorc_math.audit.run_gpu_audit(...)` to execute the 76-case default audit suite (60 domain oracles, 12 seeded fuzz checks, 4 contract checks).
+- **Built-in discovery & verification:** Use `versorc_math.catalog()` to inspect the core symbols and `versorc_math.audit.run_gpu_audit(...)` to execute the 76-case default audit suite (60 domain oracles, 12 seeded fuzz checks, 4 contract checks).
+- **Zero-copy `float64` & `v0.2.5` analysis submodules:** `versorc_math.stat_manifold`, `versorc_math.manifold_grid`, and `versorc_math.latent_geometry` accept strict C-contiguous PEP 3118 inputs (rejecting strided/Fortran views with `ValueError`), return `VersorBufferF64` outputs, raise `QuirePrecisionError` by default (`on_quire_issue="raise" | "report"`), and ship full PEP 561 `.pyi` stubs.
 
 - **Full architecture, visual gallery, literature, and benchmarks:** [GitHub Repository](https://github.com/versorc/versorc-math)
 - **Rust crate & feature flags:** [crates.io (`versorc-math`)](https://crates.io/crates/versorc-math) · [docs.rs](https://docs.rs/versorc-math) · [README_CRATES.md](https://github.com/versorc/versorc-math/blob/main/README_CRATES.md)
@@ -32,9 +33,9 @@ pip install "versorc-math[interop]"
 
 Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using safe dynamic loading (`libcuda.so` / `libvulkan.so.1`). Missing GPU drivers never panic; `UniversalComputeContext.init("auto")` emits a `UserWarning` and falls back to `CPU-SIMD` (pass `strict=True` to raise `RuntimeError` instead).
 
-## Exported API (`36` Symbols in `versorc_math.__all__`)
+## Exported API (`41` Root Symbols in `versorc_math.__all__`)
 
-| Domain | Exported Symbols | Execution Backend (`v0.2.2`) |
+| Domain | Exported Symbols | Execution Backend (`v0.2.5`) |
 | :--- | :--- | :--- |
 | **Euclidean & Planar GA** | `Cl3`, `Cl2` | CPU (`dispatch_cl3_batch`, `dispatch_cl2_batch` on GPU/CPU) |
 | **Projective GA (PGA 3D)** | `PgaMotor`, `PgaPoint`, `PgaPlane`, `PgaLine`, `Quaternion`, `DualQuaternion` | CPU (`dispatch_pga_transform`, `dispatch_quat_batch` on GPU/CPU) |
@@ -42,10 +43,11 @@ Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIM
 | **Spacetime & Hyperbolic** | `StaVector`, `StaSpinor`, `PoincarePoint`, `PoincarePoint64`, `CayleyKleinSpace` | CPU (`dispatch_sta_batch`, `dispatch_poincare_*` on GPU/CPU) |
 | **Quantization, Lattices & DOP** | `DyadicWalshVersor`, `Clifford3BitTensor`, `VrcLine64`, `VrcQuire64`, `get_e8_roots`, `project_to_e8`, `project_to_d8`, `get_lloyd_max_3bit_centroids`, `fwht` | CPU (`dispatch_quant_lattice_batch` for E8/D8/FWHT8 on GPU/CPU) |
 | **Quantum Chemistry & Sparse** | `Cl3Rotor`, `solve_sp2_dense` | CPU (branchless `f64` rotor / parallel BCSR SP2) |
+| **Statistical Manifolds & Latent Geometry** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `VersorBufferF64`, `QuirePrecisionError` | CPU (`f64`/`f32`, strict C-contiguous zero-copy PEP 3118) |
 | **Buffers, Viz, Catalog & Audit** | `VersorBufferF32`, `VersorBufferI32`, `DeviceBufferF32`, `ganja`, `catalog`, `audit` | PEP 3118 zero-copy / persistent CUDA & Vulkan VRAM / 76-case audit |
 | **Universal GPU / CPU Dispatch** | `UniversalComputeContext` (alias: `GpuComputeContext`) | **CUDA (PTX/NVRTC) / Vulkan (SPIR-V) / CPU-SIMD** |
 
-## Step-by-Step Python Recipes (`v0.2.2`)
+## Step-by-Step Python Recipes (`v0.2.5`)
 
 Every snippet runs with zero external packages. When `numpy` is installed, pass C-contiguous `np.float32` arrays directly into GPU dispatchers to borrow inputs without copying.
 
@@ -155,6 +157,23 @@ print("audit_passed:", report.passed, "failed:", report.to_dict()["failed_checks
 ```
 
 Run the CLI audit directly via `python -m versorc_math.audit --backends all --save-baseline base.json`.
+
+### 7. Statistical Manifolds, 2D Curvature Grids & Latent Geometry (`v0.2.5`)
+
+```python
+import versorc_math as vm
+from versorc_math import stat_manifold as sm, manifold_grid as mg, latent_geometry as lg
+
+# Checked exact Quire reduction returning (value, meta_flags)
+val, flags = vm.VrcQuire64.sum_f64_exact_checked([1e20, 1.0, -1e20])
+assert val == 1.0 and flags == 0
+
+# Auto-scaled Fisher-Rao moments (prescaled inside VrcQuire64) & 2D grid curvature
+mu, sigma = sm.exact_moments_auto_scaled([4.58e-24, 9.16e-24, 1.374e-23], ddof=1)
+grid = mg.ManifoldGrid2D([[float((r - 1) ** 2 + (c - 1) ** 2) for c in range(3)] for r in range(3)])
+curv = grid.gaussian_and_mean_curvature()
+print(f"mu={mu:.3e} sigma={sigma:.3e} K(1,1)={curv['gaussian_k'][1, 1]:.3f}")
+```
 
 ## Common Conventions & Pitfalls
 
