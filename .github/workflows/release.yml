@@ -42,16 +42,15 @@ jobs:
       - name: Package Crate Archive
         run: |
           cargo package --locked
-          cp target/package/versorc-math-*.crate .
-          sha256sum versorc-math-*.crate > versorc-math.crate.sha256
+          (cd target/package && sha256sum versorc-math-*.crate > versorc-math.crate.sha256)
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            versorc-math-*.crate
-            versorc-math.crate.sha256
+            target/package/versorc-math-*.crate
+            target/package/versorc-math.crate.sha256
           generate_release_notes: true
           draft: false
           prerelease: false
