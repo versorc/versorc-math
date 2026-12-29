@@ -38,9 +38,9 @@
 | **LLM / Embedding Geometry & Preconditioning** | `latent_geometry`, `DyadicWalshVersor`, `versorc-math representations` / `precondition` | Spectral rank, unbiased `HSIC_1` CKA (+ null control), BW, TwoNN, `E8`/`C4`/`TQ64`/`KvQ8` probes |
 | **Regime Shifts & 2D Field Topology** | `stat_manifold`, `manifold_grid`, `versorc-math series` / `fields` | Scale-invariant Fisher-Rao changepoints, `K`/`H` curvature, `cond(g)`, Elder-rule 0D persistence, GPU batch |
 
-### What's New & Verified in `v0.2.5` (Visual Showcase & GPU Benchmarks)
+### What's New in `v0.2.5` (Visual Showcase & GPU Benchmarks)
 
-**Complete offline HTML report (all 7 figures, methodology, falsification log, and GPU benchmark tables):** [docs/reports/versorc_math_canonical_report.html](https://github.com/versorc/versorc-math/blob/main/docs/reports/versorc_math_canonical_report.html) ([raw download](https://raw.githubusercontent.com/versorc/versorc-math/main/docs/reports/versorc_math_canonical_report.html) · [report index](https://github.com/versorc/versorc-math/blob/main/docs/reports/README.md)).
+**Offline HTML report (Figures 1-7, methodology, appendix, and GPU benchmark tables):** [docs/reports/versorc_math_canonical_report.html](https://github.com/versorc/versorc-math/blob/main/docs/reports/versorc_math_canonical_report.html) ([raw download](https://raw.githubusercontent.com/versorc/versorc-math/main/docs/reports/versorc_math_canonical_report.html) · [report index](https://github.com/versorc/versorc-math/blob/main/docs/reports/README.md)).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig7_v0_2_5_gpu_benchmarks.png" alt="versorc-math v0.2.5 Universal GPU Benchmarks and Precision" width="96%">

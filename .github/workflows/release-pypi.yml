@@ -60,7 +60,7 @@ jobs:
           path: dist
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     strategy:
       matrix:
         target: [aarch64, x86_64]

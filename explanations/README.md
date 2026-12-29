@@ -104,7 +104,7 @@ versorc-math/
 
 - **`v0.2.5` Canonical Offline Report (Figures 1-7, Audits & GPU Benchmarks):** [`docs/reports/versorc_math_canonical_report.html`](../docs/reports/versorc_math_canonical_report.html) ([README](../docs/reports/README.md))
 - **`v0.2.5` Plot Gallery (`fig1`..`fig7`):** [`examples/plots/v0_2_5/`](../examples/plots/v0_2_5/)
-- **Archived `v0.2.1` Overview Diagrams (moved out of the `README.md` hero banner):**
+- **Archived `v0.2.1` Overview Diagrams:**
   - [07_v0_2_1_math_milestones.png](../examples/plots/07_v0_2_1_math_milestones.png)
   - [08_v0_2_1_hardware_orchestration.png](../examples/plots/08_v0_2_1_hardware_orchestration.png)
   - [09_v0_2_1_empirical_verification.png](../examples/plots/09_v0_2_1_empirical_verification.png)
