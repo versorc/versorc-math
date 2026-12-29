@@ -573,11 +573,12 @@ impl PoincarePoint64 {
         }
     }
 
-    /// Conformal factor `lambda_x = 2 / (1 - ||x||^2)`.
+    /// Conformal factor `lambda_x = 2 / ((1 - ||x||)(1 + ||x||))` (factored to avoid cancellation near boundary).
     #[inline]
     pub fn lambda(&self) -> f64 {
-        let n_sq = self.norm_sq().min(MAX_NORM_SQ_F64);
-        2.0 / (1.0 - n_sq)
+        let n_norm = self.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let one_minus_n_sq = (1.0 - n_norm) * (1.0 + n_norm);
+        2.0 / one_minus_n_sq.max(1e-30)
     }
 
     /// Cancellation-free double-precision geodesic distance via `2 * asinh(||u - v|| / sqrt((1-||u||^2)(1-||v||^2)))`.
@@ -613,27 +614,31 @@ impl PoincarePoint64 {
     }
 
     /// Double-precision Möbius gyrovector addition `u (+) v` clamped inside `||x|| <= 1 - EPSILON_BOUNDARY_F64`.
+    /// Uses the cancellation-free denominator identity `(1 - ||u||^2)(1 - ||v||^2) + ||u + v||^2`
+    /// with factored `1 - ||x||^2 = (1 - ||x||)(1 + ||x||)` for stability near the boundary.
     pub fn mobius_add(&self, other: &Self) -> Self {
         assert_eq!(
             self.dim(),
             other.dim(),
             "Dimension mismatch in Mobius addition (f64)"
         );
-        let mut u_sq = 0.0f64;
-        let mut v_sq = 0.0f64;
-        let mut uv_dot = 0.0f64;
-        for (&u, &v) in self.coords.iter().zip(&other.coords) {
-            u_sq += u * u;
-            v_sq += v * v;
-            uv_dot += u * v;
-        }
-        u_sq = u_sq.min(MAX_NORM_SQ_F64);
-        v_sq = v_sq.min(MAX_NORM_SQ_F64);
+        let u_norm = self.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let v_norm = other.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let om_u = (1.0 - u_norm) * (1.0 + u_norm);
+        let om_v = (1.0 - v_norm) * (1.0 + v_norm);
 
-        let num_u = 1.0 + 2.0 * uv_dot + v_sq;
-        let num_v = 1.0 - u_sq;
-        let denom = 1.0 + 2.0 * uv_dot + u_sq * v_sq;
-        let inv_denom = 1.0 / denom.max(1e-15);
+        let mut s_sq = 0.0f64;
+        let mut sv_dot = 0.0f64;
+        for (&u, &v) in self.coords.iter().zip(&other.coords) {
+            let s = u + v;
+            s_sq += s * s;
+            sv_dot += s * v;
+        }
+
+        let num_u = om_v + 2.0 * sv_dot;
+        let num_v = om_u;
+        let denom = om_u * om_v + s_sq;
+        let inv_denom = 1.0 / denom.max(1e-30);
 
         let coords: Vec<f64> = self
             .coords
@@ -701,5 +706,188 @@ impl PoincarePoint64 {
         let inv_sum = 1.0 / sum_gamma;
         let mean_k: Vec<f64> = sum_k.into_iter().map(|s| s * inv_sum).collect();
         Self::from_klein(&mean_k)
+    }
+
+    /// Conformal exponential map from tangent space at the origin `T_0(B^d)` to `B^d`:
+    /// `exp_0(v) = tanh(||v|| / 2) * (v / ||v||)`.
+    #[inline]
+    pub fn exp_map_zero(v: &[f64]) -> Self {
+        if v.is_empty() {
+            return Self::new(vec![]);
+        }
+        let v_norm = v.iter().map(|&x| x * x).sum::<f64>().sqrt();
+        if v_norm == 0.0 || !v_norm.is_finite() {
+            return Self::origin(v.len());
+        }
+        let arg = 0.5 * v_norm;
+        let scale = if arg < 1e-9 {
+            0.5 * (1.0 - (arg * arg) / 3.0)
+        } else {
+            arg.tanh() / v_norm
+        };
+        Self::new(v.iter().map(|&x| x * scale).collect())
+    }
+
+    /// Conformal logarithmic map from `B^d` to tangent space at the origin `T_0(B^d)`:
+    /// `log_0(u) = 2 * atanh(||u||) * (u / ||u||)`.
+    #[inline]
+    pub fn log_map_zero(&self) -> Vec<f64> {
+        let norm = self.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let scale = if norm < 1e-9 {
+            2.0 * (1.0 + (norm * norm) / 3.0)
+        } else {
+            2.0 * norm.atanh() / norm
+        };
+        self.coords.iter().map(|&x| x * scale).collect()
+    }
+
+    /// Riemannian logarithmic map at arbitrary base point `self` (`x in B^d`):
+    /// `log_x(y) = (2 / lambda_x) * atanh(||(-x) (+) y||) * ((-x) (+) y) / ||(-x) (+) y||`,
+    /// using factored `2 / lambda_x = (1 - ||x||)(1 + ||x||)` to avoid cancellation near the boundary.
+    pub fn log_map(&self, other: &Self) -> Vec<f64> {
+        assert_eq!(
+            self.dim(),
+            other.dim(),
+            "Dimension mismatch in log_map (f64)"
+        );
+        let neg_x = Self {
+            coords: self.coords.iter().map(|&c| -c).collect(),
+        };
+        let delta = neg_x.mobius_add(other);
+        let r = delta.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let x_norm = self.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let two_over_lambda = (1.0 - x_norm) * (1.0 + x_norm);
+        let atanh_over_r = if r < 1e-9 {
+            1.0 + (r * r) / 3.0
+        } else {
+            r.atanh() / r
+        };
+        let scale = two_over_lambda * atanh_over_r;
+        delta.coords.iter().map(|&c| c * scale).collect()
+    }
+
+    /// Riemannian exponential map at arbitrary base point `self` (`x in B^d`):
+    /// `exp_x(v) = x (+) (tanh(lambda_x * ||v|| / 2) * v / ||v||)`.
+    pub fn exp_map(&self, tangent: &[f64]) -> Self {
+        assert_eq!(
+            self.dim(),
+            tangent.len(),
+            "Dimension mismatch in exp_map (f64)"
+        );
+        let v_norm = tangent.iter().map(|&t| t * t).sum::<f64>().sqrt();
+        if v_norm == 0.0 || !v_norm.is_finite() {
+            return self.clone();
+        }
+        let x_norm = self.norm().min(1.0 - EPSILON_BOUNDARY_F64);
+        let one_minus_x_sq = ((1.0 - x_norm) * (1.0 + x_norm)).max(1e-30);
+        let half_lambda = 1.0 / one_minus_x_sq;
+        let arg = half_lambda * v_norm;
+        let scale = if arg < 1e-9 {
+            half_lambda * (1.0 - (arg * arg) / 3.0)
+        } else {
+            arg.tanh() / v_norm
+        };
+        let step = Self::new(tangent.iter().map(|&t| t * scale).collect());
+        self.mobius_add(&step)
+    }
+
+    /// Samples `num_steps` points along the exact constant-speed geodesic connecting `self` to `other`.
+    pub fn geodesic_arc(&self, other: &Self, num_steps: usize) -> Vec<Self> {
+        assert_eq!(
+            self.dim(),
+            other.dim(),
+            "Dimension mismatch in geodesic_arc (f64)"
+        );
+        match num_steps {
+            0 => Vec::new(),
+            1 => vec![self.clone()],
+            n => {
+                let v = self.log_map(other);
+                let inv_span = 1.0 / ((n - 1) as f64);
+                let mut out = Vec::with_capacity(n);
+                out.push(self.clone());
+                let mut scaled = vec![0.0f64; self.dim()];
+                for i in 1..(n - 1) {
+                    let t = (i as f64) * inv_span;
+                    for (dst, &src) in scaled.iter_mut().zip(&v) {
+                        *dst = src * t;
+                    }
+                    out.push(self.exp_map(&scaled));
+                }
+                out.push(other.clone());
+                out
+            }
+        }
+    }
+
+    /// Iterative Riemannian Frechet / Karcher mean minimizing `sum_i w_i * d_B(m, z_i)^2`.
+    /// Initialized from the closed-form Einstein barycenter (`einstein_midpoint`) and stabilized
+    /// in negative curvature (`K = -1`) with curvature-aware step damping `1 / mean(0.5 * (1 + d coth d))`.
+    pub fn karcher_mean(points: &[Self], weights: &[f64], tol: f64, max_iter: usize) -> Self {
+        assert_eq!(
+            points.len(),
+            weights.len(),
+            "Points and weights count mismatch (f64)"
+        );
+        if points.is_empty() {
+            return Self::new(vec![]);
+        }
+        let dim = points[0].dim();
+        for pt in &points[1..] {
+            assert_eq!(
+                pt.dim(),
+                dim,
+                "All PoincarePoint64 inputs to karcher_mean must share the same dimension"
+            );
+        }
+        if points.len() == 1 {
+            return points[0].clone();
+        }
+        let total_w: f64 = weights
+            .iter()
+            .copied()
+            .filter(|&w| w.is_finite() && w > 0.0)
+            .sum();
+        if total_w <= 1e-15 {
+            return points[0].clone();
+        }
+        let inv_w = 1.0 / total_w;
+        let mut mean = Self::einstein_midpoint(points, weights);
+        let mut grad = vec![0.0f64; dim];
+        let mut step = vec![0.0f64; dim];
+
+        for _ in 0..max_iter {
+            grad.fill(0.0);
+            let mut h_bar = 0.0f64;
+            for (pt, &w) in points.iter().zip(weights) {
+                if !w.is_finite() || w <= 0.0 {
+                    continue;
+                }
+                let wn = w * inv_w;
+                let log_v = mean.log_map(pt);
+                for (g, &lv) in grad.iter_mut().zip(&log_v) {
+                    *g += wn * lv;
+                }
+                let d = mean.geodesic_distance(pt);
+                let d_coth_d = if d < 1e-6 {
+                    1.0 + (d * d) / 3.0
+                } else {
+                    d / d.tanh()
+                };
+                // Mean of radial (1) and transverse (d coth d) Hessian eigenvalues in H^d (K = -1).
+                h_bar += wn * 0.5 * (1.0 + d_coth_d);
+            }
+            let grad_norm = grad.iter().map(|&g| g * g).sum::<f64>().sqrt();
+            let riem_norm = mean.lambda() * grad_norm;
+            if riem_norm < tol {
+                break;
+            }
+            let alpha = (1.0 / h_bar.max(1.0)).min(1.0);
+            for (dst, &g) in step.iter_mut().zip(&grad) {
+                *dst = g * alpha;
+            }
+            mean = mean.exp_map(&step);
+        }
+        mean
     }
 }
