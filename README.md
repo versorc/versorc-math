@@ -38,11 +38,37 @@
 | **LLM / Embedding Geometry & Preconditioning** | `latent_geometry`, `DyadicWalshVersor`, `versorc-math representations` / `precondition` | Spectral rank, unbiased `HSIC_1` CKA (+ null control), BW, TwoNN, `E8`/`C4`/`TQ64`/`KvQ8` probes |
 | **Regime Shifts & 2D Field Topology** | `stat_manifold`, `manifold_grid`, `versorc-math series` / `fields` | Scale-invariant Fisher-Rao changepoints, `K`/`H` curvature, `cond(g)`, Elder-rule 0D persistence, GPU batch |
 
-### Architecture & Live Verification (`v0.2.5`)
+### What's New & Verified in `v0.2.5` (Visual Showcase & GPU Benchmarks)
 
-| 1. Mathematical Milestones | 2. Hardware Orchestration | 3. Empirical Verification |
-| :---: | :---: | :---: |
-| ![Mathematical Milestones](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/07_v0_2_1_math_milestones.png) | ![Hardware Orchestration](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/08_v0_2_1_hardware_orchestration.png) | ![Empirical Verification](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/09_v0_2_1_empirical_verification.png) |
+**Complete offline HTML report (all 7 figures, methodology, falsification log, and GPU benchmark tables):** [docs/reports/versorc_math_canonical_report.html](https://github.com/versorc/versorc-math/blob/main/docs/reports/versorc_math_canonical_report.html) ([raw download](https://raw.githubusercontent.com/versorc/versorc-math/main/docs/reports/versorc_math_canonical_report.html) · [report index](https://github.com/versorc/versorc-math/blob/main/docs/reports/README.md)).
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig7_v0_2_5_gpu_benchmarks.png" alt="versorc-math v0.2.5 Universal GPU Benchmarks and Precision" width="96%">
+</p>
+
+| `v0.2.5` GPU Kernel Snapshot (`SM 8.9`, Vulkan & CUDA) | CPU `f64` / `f32` (`ms`) | VK VRAM (`ms`) | CU VRAM (`ms`) | Max Rel Err vs `f64` (VK / CU) |
+| :--- | ---: | ---: | ---: | :---: |
+| `curvature_kh` (`512x512`, NaN-masked `K`/`H`) | `18.015` / `5.122` | **0.071** | **0.028** | `8.50e-8` / `8.48e-8` |
+| `pullback_spectral` (`256x256x16`, `area`/`eig`/`cond`) | `6.931` / `5.606` | **0.242** | **0.277** | `1.25e-6` / `1.15e-6` |
+| `fisher_rao_gaussian` (`N=65,536`) | `--` / `1.084` | **0.044** | **0.010** | `5.72e-7` / `3.63e-7` |
+| `fisher_rao_cauchy` (`N=65,536`) | `--` / `1.070` | **0.031** | **0.008** | `2.40e-7` / `2.31e-7` |
+| `pairwise_l2` (`1024x512`) | `258.47` / `--` | **11.980** | **11.987** | `7.73e-7` / `7.73e-7` |
+
+*Exact `NaN`/`Inf` mask parity across all backends. Full 14-kernel 1-shot and persistent `DeviceBufferF32` tables appear in [Universal GPU Compute Shaders](#universal-gpu-compute-shaders-slang-aot-cuda--vulkan--cpu-fallback) and [Section 8 of the HTML report](https://github.com/versorc/versorc-math/blob/main/docs/reports/README.md).*
+
+| Orthogonal Preconditioning (`DyadicWalshVersor`) | Layer Ablation & Relational Predictors |
+| :---: | :---: |
+| ![Preconditioning and Normalization](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig1_normalization_and_preconditioning.png) | ![Layer Ablation and Predictors](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig2_ablation_and_predictors.png) |
+| **Audited 2D Manifold (`mask==5`, LDM-6, PCA-2 Pullback)** | **0D Persistence, Betti-0 Curves & `cond(g)` Conditioning** |
+| ![Audited 2D Manifold](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig4_nuclear_ripl4_audit.png) | ![0D Persistence and Conditioning](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig6_topology_mergetree_and_shadows.png) |
+
+Additional canonical figures from the offline report: [Matched-Byte Compression Regimes (`fig3`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig3_ga_compression_benchmarks.png) and [Internuclear Dynamics & `CauchyManifoldPoint64` Resonances (`fig5`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig5_internuclear_dynamics.png).
+
+### Foundation Architecture Summary (`v0.2.1` - `v0.2.2`, Technical Text Reference)
+
+- **1. Mathematical Milestones:** Complete 15-operator Clifford GA hierarchy across `Cl(2,0)`, `Cl(3,0)`, `Cl*(3,0,1)` PGA, `Cl(4,1)` CGA (`f32` + `f64`), `Cl(1,3)` STA/Lounesto spinors, `PoincarePoint`/`PoincarePoint64` hyperbolic gyrovector geometry, `E8`/`A3` lattices, `Cl3Rotor` trig-free basis, and `O(N)` BCSR SP2 spectral purification (`11.10x` vs `faer` at `4,506` orbitals).
+- **2. Hardware Orchestration:** Cache-line aligned `#[repr(C, align(64))]` SoA kernels (`VrcLine64`, `VrcBlock64`, `VrcQuire64` 448-bit super-accumulator) with runtime AVX2/FMA `*_auto` dispatch and 14 single-source Slang AOT compute shaders compiled ahead-of-time to Vulkan SPIR-V 1.3, CUDA PTX (`SM 7.5+`), and NVRTC fallback (`ComputeBackendKind::CpuFallback` when no GPU is present).
+- **3. Empirical Verification:** Audited against 256-bit `dashu-float` reference oracles (`--features audit`), `faer` symmetric EVD, `glam`/`nalgebra`/`wide` baselines, and `proptest` fuzz suites. *Archived `v0.2.1` overview diagrams are preserved separately in [`examples/plots/`](https://github.com/versorc/versorc-math/blob/main/explanations/README.md#4-reports--archived-architecture-diagrams).*
 
 Reproduce the core verification pillars locally in under 5 seconds (zero GPU or external data required):
 
