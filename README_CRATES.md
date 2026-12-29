@@ -36,6 +36,24 @@
 | **Quantum Chemistry & Quantization** | `sp2`, `E8Dp4aPair128`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `DyadicWalshVersor` | `O(N)` gapped spectral purification and low-bit outlier-smeared representations |
 | **Manifolds, Topology & GPU** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `UniversalComputeContext` | Fisher-Rao regime shifts, 2D `K`/`H` + `cond(g)` + 0D persistence, spectral rank, unbiased CKA, and 14 Slang AOT kernels |
 
+## `v0.2.5` GPU Speed, Precision & Visual Report
+
+Full offline HTML report (`fig1`..`fig7`, audits, and all GPU tables): [docs/reports/versorc_math_canonical_report.html](https://github.com/versorc/versorc-math/blob/main/docs/reports/versorc_math_canonical_report.html) ([raw download](https://raw.githubusercontent.com/versorc/versorc-math/main/docs/reports/versorc_math_canonical_report.html)).
+
+![versorc-math v0.2.5 Universal GPU Benchmarks and Precision](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig7_v0_2_5_gpu_benchmarks.png)
+
+| `v0.2.5` GPU Op (`SM 8.9`, Vulkan & CUDA) | CPU `f64` / `f32` (`ms`) | VK VRAM (`ms`) | CU VRAM (`ms`) | Max Rel Err vs `f64` (VK / CU) |
+| :--- | ---: | ---: | ---: | :---: |
+| `curvature_kh` (`512x512`) | `18.015` / `5.122` | **0.071** | **0.028** | `8.50e-8` / `8.48e-8` |
+| `pullback_spectral` (`256x256x16`) | `6.931` / `5.606` | **0.242** | **0.277** | `1.25e-6` / `1.15e-6` |
+| `fisher_rao_gaussian` (`65,536`) | `--` / `1.084` | **0.044** | **0.010** | `5.72e-7` / `3.63e-7` |
+| `fisher_rao_cauchy` (`65,536`) | `--` / `1.070` | **0.031** | **0.008** | `2.40e-7` / `2.31e-7` |
+| `pairwise_l2` (`1024x512`) | `258.47` / `--` | **11.980** | **11.987** | `7.73e-7` / `7.73e-7` |
+
+| Preconditioning (`DyadicWalshVersor`) | 0D Persistence & `cond(g)` Conditioning |
+| :---: | :---: |
+| ![Preconditioning Benchmark](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig1_normalization_and_preconditioning.png) | ![0D Persistence and Conditioning](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig6_topology_mergetree_and_shadows.png) |
+
 ## Overview & Design Scope
 
 `versorc-math` is a low-level, zero-dependency mathematical core (`edition 2021`, MSRV `1.87`) designed to embed cleanly inside simulation engines, quantum chemistry codes, robotics stacks, geometric data-analysis pipelines, and LLM inference runtimes:
