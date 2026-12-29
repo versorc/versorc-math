@@ -492,6 +492,40 @@ impl FisherTrajectory64 {
     ) -> Vec<GaussianManifoldPoint64> {
         self.points[idx_a].geodesic_infill(&self.points[idx_b], num_steps)
     }
+
+    /// Disjoint adjacent-window Fisher-Rao changepoint scan across a 1D series.
+    ///
+    /// For every split index `split` in `window..=(series.len() - window)`, estimates
+    /// left window `[split - window .. split]` and right window `[split .. split + window]`
+    /// via `GaussianManifoldPoint64::from_samples_exact` and returns `(split, d_FR)`.
+    /// Eliminates the 90% overlap dampening seen in step-1 sliding windows.
+    pub fn changepoint_disjoint(
+        series: &[f64],
+        window: usize,
+        ddof: usize,
+    ) -> Result<Vec<(usize, f64)>, StatManifoldError> {
+        if window == 0 {
+            return Err(StatManifoldError::InvalidWindowParams);
+        }
+        if series.is_empty() {
+            return Err(StatManifoldError::EmptySlice);
+        }
+        if series.len() < 2 * window {
+            return Err(StatManifoldError::InsufficientSamples {
+                len: series.len(),
+                ddof: 2 * window - 1,
+            });
+        }
+        let mut out = Vec::with_capacity(series.len() - 2 * window + 1);
+        for split in window..=(series.len() - window) {
+            let left =
+                GaussianManifoldPoint64::from_samples_exact(&series[split - window..split], ddof)?;
+            let right =
+                GaussianManifoldPoint64::from_samples_exact(&series[split..split + window], ddof)?;
+            out.push((split, left.fisher_rao_distance(&right)));
+        }
+        Ok(out)
+    }
 }
 
 /// Exact ratio `d_FR / d_{B^2}` relating the Fisher-Rao metric (`K = -2`) on
@@ -719,4 +753,88 @@ pub fn product_manifold_distance(
         acc += w * d * d;
     }
     Ok(acc.sqrt())
+}
+
+/// Product manifold `(H^2)^D` of `D` independent diagonal Gaussian channels
+/// `(mu_j, sigma_j)`, retaining per-channel heterogeneity when `N < D` makes
+/// full `D x D` covariance singular.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DiagGaussianManifold64 {
+    pub means: Vec<f64>,
+    pub stds: Vec<f64>,
+}
+
+impl DiagGaussianManifold64 {
+    /// Constructs from explicit per-channel `(means, stds)` slices (all finite, `stds[j] > 0`).
+    pub fn from_moments(means: Vec<f64>, stds: Vec<f64>) -> Result<Self, StatManifoldError> {
+        if means.is_empty() || means.len() != stds.len() {
+            return Err(StatManifoldError::InvalidMoments);
+        }
+        for (&m, &s) in means.iter().zip(&stds) {
+            if !m.is_finite() || !s.is_finite() || s <= 0.0 {
+                return Err(StatManifoldError::InvalidMoments);
+            }
+        }
+        Ok(Self { means, stds })
+    }
+
+    /// Fits per-channel `(mu_j, sigma_j)` from row-major activations `[n_samples, dim]`
+    /// using two-pass centered `VrcQuire64` (`base_exp = -128`).
+    pub fn from_activations_exact(
+        activations: &[f64],
+        n_samples: usize,
+        dim: usize,
+        ddof: usize,
+    ) -> Result<Self, StatManifoldError> {
+        if n_samples == 0 || dim == 0 {
+            return Err(StatManifoldError::EmptySlice);
+        }
+        if n_samples <= ddof {
+            return Err(StatManifoldError::InsufficientSamples {
+                len: n_samples,
+                ddof,
+            });
+        }
+        if activations.len() != n_samples.saturating_mul(dim) {
+            return Err(StatManifoldError::InvalidMoments);
+        }
+        let mut means = Vec::with_capacity(dim);
+        let mut stds = Vec::with_capacity(dim);
+        let mut col = vec![0.0f64; n_samples];
+        for c in 0..dim {
+            for r in 0..n_samples {
+                col[r] = activations[r * dim + c];
+            }
+            let (m, s) = exact_moments_with_base_exp(&col, ddof, DEFAULT_QUIRE_BASE_EXP)?;
+            means.push(m);
+            stds.push(s);
+        }
+        Ok(Self { means, stds })
+    }
+
+    #[inline(always)]
+    pub fn dim(&self) -> usize {
+        self.means.len()
+    }
+
+    /// Computes exact diagonal Fisher-Rao distance `sqrt(sum_j d_FR^2((mu_j, sigma_j), (mu'_j, sigma'_j)))`,
+    /// accumulating squared per-channel distances inside `VrcQuire64` to prevent cancellation.
+    pub fn fisher_rao_distance(&self, other: &Self) -> Result<f64, StatManifoldError> {
+        if self.means.len() != other.means.len() {
+            return Err(StatManifoldError::InvalidWeights);
+        }
+        let mut q = VrcQuire64::new();
+        for j in 0..self.means.len() {
+            let dj = GaussianManifoldPoint64::fisher_rao_distance_moments(
+                self.means[j],
+                self.stds[j],
+                other.means[j],
+                other.stds[j],
+            )?;
+            q.accumulate_f64(dj * dj);
+        }
+        check_quire_meta(q.meta)?;
+        Ok(q.to_f64().max(0.0).sqrt())
+    }
 }

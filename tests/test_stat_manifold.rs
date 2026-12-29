@@ -7,8 +7,8 @@ use std::f64::consts::{E, FRAC_1_SQRT_2, FRAC_PI_2, SQRT_2};
 use versorc_math::poincare::PoincarePoint64;
 use versorc_math::stat_manifold::{
     exact_moments_with_base_exp, exact_moments_with_base_exps, product_manifold_distance,
-    CauchyManifoldPoint64, ExponentialManifold1D, FisherTrajectory64, GaussianManifoldPoint64,
-    StatManifoldError,
+    CauchyManifoldPoint64, DiagGaussianManifold64, ExponentialManifold1D, FisherTrajectory64,
+    GaussianManifoldPoint64, StatManifoldError,
 };
 
 #[test]
@@ -452,4 +452,49 @@ fn test_cauchy_exponential_and_product_manifold() {
         product_manifold_distance(&[1.0], &[-1.0]),
         Err(StatManifoldError::InvalidWeights)
     );
+}
+
+#[test]
+fn test_changepoint_disjoint_and_diag_gaussian_manifold() {
+    // Disjoint changepoint scan finds exact split index 20 between two distinct regimes.
+    let mut series = Vec::with_capacity(40);
+    for i in 0..20 {
+        series.push(if i % 2 == 0 { -0.5 } else { 0.5 });
+    }
+    for i in 0..20 {
+        series.push(5.0 + if i % 2 == 0 { -0.5 } else { 0.5 });
+    }
+    let scan = FisherTrajectory64::changepoint_disjoint(&series, 8, 0).unwrap();
+    let (best_split, best_d) = scan
+        .iter()
+        .copied()
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .unwrap();
+    assert_eq!(best_split, 20);
+    assert!(best_d > 5.0);
+    assert_eq!(
+        FisherTrajectory64::changepoint_disjoint(&series, 0, 0),
+        Err(StatManifoldError::InvalidWindowParams)
+    );
+    assert_eq!(
+        FisherTrajectory64::changepoint_disjoint(&series[..10], 8, 0),
+        Err(StatManifoldError::InsufficientSamples { len: 10, ddof: 15 })
+    );
+
+    // DiagGaussianManifold64 retains per-channel outlier shift even when global mean barely changes.
+    let a = DiagGaussianManifold64::from_moments(vec![0.0; 4], vec![1.0; 4]).unwrap();
+    let b = DiagGaussianManifold64::from_moments(vec![0.0, 0.0, 0.0, 4.0], vec![1.0; 4]).unwrap();
+    let d_diag = a.fisher_rao_distance(&b).unwrap();
+    let d_ch3 = GaussianManifoldPoint64::fisher_rao_distance_moments(0.0, 1.0, 4.0, 1.0).unwrap();
+    assert!((d_diag - d_ch3).abs() < 1e-12);
+
+    // Activation fitting with VrcQuire64 two-pass exact moments.
+    let acts = [
+        -1.0_f64, 10.0, 1.0, 11.0, -1.0, 9.0, 1.0, 10.0, // 4 samples x 2 channels
+    ];
+    let fit = DiagGaussianManifold64::from_activations_exact(&acts, 4, 2, 0).unwrap();
+    assert!((fit.means[0] - 0.0).abs() < 1e-14);
+    assert!((fit.stds[0] - 1.0).abs() < 1e-14);
+    assert!((fit.means[1] - 10.0).abs() < 1e-14);
+    assert!((fit.stds[1] - 0.5_f64.sqrt()).abs() < 1e-14);
 }

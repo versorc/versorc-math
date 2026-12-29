@@ -130,6 +130,120 @@ pub fn effective_rank_from_eigenvalues(
     })
 }
 
+/// Threshold on `min(n_samples, dim)` above which `effective_rank_from_activations`
+/// switches automatically from exact Jacobi EVD to Randomized SVD.
+pub const EXACT_JACOBI_THRESHOLD: usize = 256;
+
+/// Pure-Rust symmetric Jacobi eigensolver returning `(eigenvalues_desc, eigenvectors_cols)`
+/// where column `j` (`eigenvectors[row * m + j]`) is the unit eigenvector for `eigenvalues[j]`.
+pub fn jacobi_symmetric_eigenpairs(
+    sym_mat: &[f64],
+    m: usize,
+    tol: f64,
+    max_sweeps: usize,
+) -> Result<(Vec<f64>, Vec<f64>), LatentGeometryError> {
+    if m == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    let expected = m.saturating_mul(m);
+    if sym_mat.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: sym_mat.len(),
+        });
+    }
+    if sym_mat.iter().any(|x| !x.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+    if m == 1 {
+        return Ok((vec![sym_mat[0]], vec![1.0]));
+    }
+
+    let mut a = vec![0.0f64; expected];
+    let mut v = vec![0.0f64; expected];
+    for i in 0..m {
+        a[i * m + i] = sym_mat[i * m + i];
+        v[i * m + i] = 1.0;
+        for j in (i + 1)..m {
+            let val = 0.5 * (sym_mat[i * m + j] + sym_mat[j * m + i]);
+            a[i * m + j] = val;
+            a[j * m + i] = val;
+        }
+    }
+
+    let diag_scale = (0..m)
+        .map(|i| a[i * m + i].abs())
+        .fold(0.0f64, f64::max)
+        .max(1.0);
+    let abs_tol = tol * diag_scale;
+
+    for _ in 0..max_sweeps {
+        let mut max_off = 0.0f64;
+        for p in 0..m {
+            for q in (p + 1)..m {
+                let apq = a[p * m + q];
+                let abs_apq = apq.abs();
+                if abs_apq > max_off {
+                    max_off = abs_apq;
+                }
+                if abs_apq <= abs_tol {
+                    continue;
+                }
+                let app = a[p * m + p];
+                let aqq = a[q * m + q];
+                let tau = (aqq - app) / (2.0 * apq);
+                let t = if tau >= 0.0 {
+                    1.0 / (tau + (1.0 + tau * tau).sqrt())
+                } else {
+                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+
+                a[p * m + p] = app - t * apq;
+                a[q * m + q] = aqq + t * apq;
+                a[p * m + q] = 0.0;
+                a[q * m + p] = 0.0;
+
+                for k in 0..m {
+                    if k != p && k != q {
+                        let akp = a[k * m + p];
+                        let akq = a[k * m + q];
+                        let nkp = c * akp - s * akq;
+                        let nkq = s * akp + c * akq;
+                        a[k * m + p] = nkp;
+                        a[p * m + k] = nkp;
+                        a[k * m + q] = nkq;
+                        a[q * m + k] = nkq;
+                    }
+                    let vkp = v[k * m + p];
+                    let vkq = v[k * m + q];
+                    v[k * m + p] = c * vkp - s * vkq;
+                    v[k * m + q] = s * vkp + c * vkq;
+                }
+            }
+        }
+        if max_off <= abs_tol {
+            break;
+        }
+    }
+
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|&i, &j| {
+        a[j * m + j]
+            .partial_cmp(&a[i * m + i])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let evals: Vec<f64> = order.iter().map(|&i| a[i * m + i]).collect();
+    let mut evecs = vec![0.0f64; expected];
+    for (new_col, &old_col) in order.iter().enumerate() {
+        for r in 0..m {
+            evecs[r * m + new_col] = v[r * m + old_col];
+        }
+    }
+    Ok((evals, evecs))
+}
+
 /// Pure-Rust symmetric Jacobi eigensolver returning eigenvalues of an `m x m` symmetric matrix.
 /// Intended for small-to-medium Gram or covariance matrices (e.g. `m <= 512`).
 pub fn jacobi_symmetric_eigenvalues(
@@ -155,14 +269,13 @@ pub fn jacobi_symmetric_eigenvalues(
         return Ok(vec![sym_mat[0]]);
     }
 
-    // Symmetrize input defensively.
     let mut a = vec![0.0f64; expected];
     for i in 0..m {
         a[i * m + i] = sym_mat[i * m + i];
         for j in (i + 1)..m {
-            let v = 0.5 * (sym_mat[i * m + j] + sym_mat[j * m + i]);
-            a[i * m + j] = v;
-            a[j * m + i] = v;
+            let val = 0.5 * (sym_mat[i * m + j] + sym_mat[j * m + i]);
+            a[i * m + j] = val;
+            a[j * m + i] = val;
         }
     }
 
@@ -225,9 +338,207 @@ pub fn jacobi_symmetric_eigenvalues(
     Ok(evals)
 }
 
+#[inline]
+fn center_activations_f64(activations: &[f32], n_samples: usize, dim: usize) -> Vec<f64> {
+    let mut means = vec![0.0f64; dim];
+    for r in 0..n_samples {
+        let row = &activations[r * dim..(r + 1) * dim];
+        for (m, &v) in means.iter_mut().zip(row) {
+            *m += v as f64;
+        }
+    }
+    let inv_n = 1.0 / (n_samples as f64);
+    for m in &mut means {
+        *m *= inv_n;
+    }
+    let mut centered = vec![0.0f64; n_samples * dim];
+    for r in 0..n_samples {
+        let src = &activations[r * dim..(r + 1) * dim];
+        let dst = &mut centered[r * dim..(r + 1) * dim];
+        for c in 0..dim {
+            dst[c] = (src[c] as f64) - means[c];
+        }
+    }
+    centered
+}
+
+#[inline]
+fn gram_from_f64(mat: &[f64], n_samples: usize, dim: usize) -> Vec<f64> {
+    let mut gram = vec![0.0f64; n_samples * n_samples];
+    for i in 0..n_samples {
+        let ri = &mat[i * dim..(i + 1) * dim];
+        for j in i..n_samples {
+            let rj = &mat[j * dim..(j + 1) * dim];
+            let mut dot = 0.0f64;
+            for c in 0..dim {
+                dot += ri[c] * rj[c];
+            }
+            gram[i * n_samples + j] = dot;
+            gram[j * n_samples + i] = dot;
+        }
+    }
+    gram
+}
+
+/// Deterministic SplitMix64 generator producing reproducible Rademacher `{-1.0, +1.0}` draws.
+#[inline]
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Modified Gram-Schmidt orthonormalization with two-pass reorthogonalization on columns
+/// stored in row-major `[n_rows, n_cols]`.
+fn mgs_reorth_cols(q: &mut [f64], n_rows: usize, n_cols: usize) -> usize {
+    let mut kept = 0usize;
+    for j in 0..n_cols {
+        for _pass in 0..2 {
+            for i in 0..kept {
+                let mut dot = 0.0f64;
+                for r in 0..n_rows {
+                    dot += q[r * n_cols + i] * q[r * n_cols + j];
+                }
+                for r in 0..n_rows {
+                    q[r * n_cols + j] -= dot * q[r * n_cols + i];
+                }
+            }
+        }
+        let mut norm_sq = 0.0f64;
+        for r in 0..n_rows {
+            let v = q[r * n_cols + j];
+            norm_sq += v * v;
+        }
+        let norm = norm_sq.sqrt();
+        if norm > 1e-12 {
+            let inv = 1.0 / norm;
+            for r in 0..n_rows {
+                q[r * n_cols + kept] = q[r * n_cols + j] * inv;
+            }
+            kept += 1;
+        }
+    }
+    kept
+}
+
+/// Halko-Martinsson-Tropp Randomized SVD returning top `k` squared singular values
+/// (covariance eigenvalues) of centered row-major `a` (`[n_samples, dim]`) in
+/// `O(power_iters * n_samples * dim * (k + oversample))`.
+pub fn randomized_svd_eigenvalues(
+    a: &[f64],
+    n_samples: usize,
+    dim: usize,
+    target_rank: usize,
+    oversample: usize,
+    power_iters: usize,
+    seed: u64,
+) -> Result<Vec<f64>, LatentGeometryError> {
+    if n_samples == 0 || dim == 0 || target_rank == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    let expected = n_samples.saturating_mul(dim);
+    if a.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: a.len(),
+        });
+    }
+    let max_k = n_samples.min(dim);
+    let ell = (target_rank + oversample).min(max_k);
+    let mut state = seed;
+
+    // Initial sketch Y = A * Omega where Omega is [dim, ell] with deterministic Rademacher entries.
+    let mut y = vec![0.0f64; n_samples * ell];
+    let mut omega = vec![0.0f64; dim * ell];
+    for v in &mut omega {
+        *v = if (splitmix64_next(&mut state) & 1) == 0 {
+            1.0
+        } else {
+            -1.0
+        };
+    }
+    for r in 0..n_samples {
+        let a_row = &a[r * dim..(r + 1) * dim];
+        let y_row = &mut y[r * ell..(r + 1) * ell];
+        for c in 0..dim {
+            let ac = a_row[c];
+            let om_row = &omega[c * ell..(c + 1) * ell];
+            for l in 0..ell {
+                y_row[l] += ac * om_row[l];
+            }
+        }
+    }
+    let mut rank_q = mgs_reorth_cols(&mut y, n_samples, ell);
+    if rank_q == 0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+
+    // Power iterations Y = (A A^T)^q Y with reorthogonalization after each half-step.
+    let mut z = vec![0.0f64; dim * ell];
+    for _ in 0..power_iters {
+        z.fill(0.0);
+        for r in 0..n_samples {
+            let a_row = &a[r * dim..(r + 1) * dim];
+            let y_row = &y[r * ell..(r + 1) * ell];
+            for c in 0..dim {
+                let ac = a_row[c];
+                let z_row = &mut z[c * ell..(c + 1) * ell];
+                for l in 0..rank_q {
+                    z_row[l] += ac * y_row[l];
+                }
+            }
+        }
+        rank_q = mgs_reorth_cols(&mut z, dim, ell);
+        if rank_q == 0 {
+            return Err(LatentGeometryError::DegenerateInput);
+        }
+
+        y.fill(0.0);
+        for r in 0..n_samples {
+            let a_row = &a[r * dim..(r + 1) * dim];
+            let y_row = &mut y[r * ell..(r + 1) * ell];
+            for c in 0..dim {
+                let ac = a_row[c];
+                let z_row = &z[c * ell..(c + 1) * ell];
+                for l in 0..rank_q {
+                    y_row[l] += ac * z_row[l];
+                }
+            }
+        }
+        rank_q = mgs_reorth_cols(&mut y, n_samples, ell);
+        if rank_q == 0 {
+            return Err(LatentGeometryError::DegenerateInput);
+        }
+    }
+
+    // Project B = Q^T A (shape [rank_q, dim]), then solve small [rank_q, rank_q] B B^T via Jacobi.
+    let mut b = vec![0.0f64; rank_q * dim];
+    for r in 0..n_samples {
+        let a_row = &a[r * dim..(r + 1) * dim];
+        let y_row = &y[r * ell..(r + 1) * ell];
+        for l in 0..rank_q {
+            let yl = y_row[l];
+            let b_row = &mut b[l * dim..(l + 1) * dim];
+            for c in 0..dim {
+                b_row[c] += yl * a_row[c];
+            }
+        }
+    }
+    let small_gram = gram_from_f64(&b, rank_q, dim);
+    let mut evals = jacobi_symmetric_eigenvalues(&small_gram, rank_q, 1e-12, 64)?;
+    for ev in &mut evals {
+        *ev = ev.max(0.0);
+    }
+    evals.truncate(target_rank.min(rank_q));
+    Ok(evals)
+}
+
 /// Computes spectral entropy and effective rank from row-major activations `[n_samples, dim]`.
-/// Automatically forms the smaller of the centered Gram (`n x n`) or covariance (`dim x dim`)
-/// matrix, since both share identical positive eigenvalues.
+/// Uses exact Jacobi EVD on the smaller of Gram (`n x n`) or covariance (`dim x dim`) when
+/// `min(n_samples, dim) <= EXACT_JACOBI_THRESHOLD`, and automatically dispatches to
+/// deterministic Randomized SVD (`k=64, oversample=16, power_iters=2`) above that threshold.
 pub fn effective_rank_from_activations(
     activations: &[f32],
     n_samples: usize,
@@ -247,42 +558,11 @@ pub fn effective_rank_from_activations(
         return Err(LatentGeometryError::NonFiniteInput);
     }
 
-    // Center columns in f64.
-    let mut means = vec![0.0f64; dim];
-    for r in 0..n_samples {
-        let row = &activations[r * dim..(r + 1) * dim];
-        for (m, &v) in means.iter_mut().zip(row) {
-            *m += v as f64;
-        }
-    }
-    let inv_n = 1.0 / (n_samples as f64);
-    for m in &mut means {
-        *m *= inv_n;
-    }
-
-    let mut centered = vec![0.0f64; expected];
-    for r in 0..n_samples {
-        let src = &activations[r * dim..(r + 1) * dim];
-        let dst = &mut centered[r * dim..(r + 1) * dim];
-        for c in 0..dim {
-            dst[c] = (src[c] as f64) - means[c];
-        }
-    }
-
-    let evals = if n_samples <= dim {
-        let mut gram = vec![0.0f64; n_samples * n_samples];
-        for i in 0..n_samples {
-            let ri = &centered[i * dim..(i + 1) * dim];
-            for j in i..n_samples {
-                let rj = &centered[j * dim..(j + 1) * dim];
-                let mut dot = 0.0f64;
-                for c in 0..dim {
-                    dot += ri[c] * rj[c];
-                }
-                gram[i * n_samples + j] = dot;
-                gram[j * n_samples + i] = dot;
-            }
-        }
+    let centered = center_activations_f64(activations, n_samples, dim);
+    let evals = if n_samples.min(dim) > EXACT_JACOBI_THRESHOLD {
+        randomized_svd_eigenvalues(&centered, n_samples, dim, 64, 16, 2, 0x5EED_CAFE_BA5E_1234)?
+    } else if n_samples <= dim {
+        let gram = gram_from_f64(&centered, n_samples, dim);
         jacobi_symmetric_eigenvalues(&gram, n_samples, 1e-12, 64)?
     } else {
         let mut cov = vec![0.0f64; dim * dim];
@@ -303,9 +583,173 @@ pub fn effective_rank_from_activations(
         jacobi_symmetric_eigenvalues(&cov, dim, 1e-12, 64)?
     };
 
-    // Clamp tiny numerical negatives from Jacobi rounding to 0.0 before entropy.
     let clamped: Vec<f64> = evals.into_iter().map(|e| e.max(0.0)).collect();
     effective_rank_from_eigenvalues(&clamped)
+}
+
+/// Fast diagonalization-free spectral rank proxies satisfying
+/// `1 <= stable_rank <= renyi2_rank <= d_eff <= rank(A)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FastSpectralRankReport {
+    pub stable_rank: f64,
+    pub renyi2_rank: f64,
+    pub frobenius_sq: f64,
+    pub spectral_norm_sq: f64,
+}
+
+/// Computes `stable_rank = ||A||_F^2 / ||A||_2^2` (via deterministic power iteration) and
+/// `renyi2_rank = (Tr G)^2 / Tr(G^2)` (exact on the smaller of Gram or covariance, or via
+/// Rademacher sketch when `n_samples.min(dim) > EXACT_JACOBI_THRESHOLD`).
+pub fn fast_spectral_ranks(
+    activations: &[f32],
+    n_samples: usize,
+    dim: usize,
+    power_iters: usize,
+    sketch_probes: usize,
+    seed: u64,
+) -> Result<FastSpectralRankReport, LatentGeometryError> {
+    if n_samples == 0 || dim == 0 || power_iters == 0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(dim);
+    if activations.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: activations.len(),
+        });
+    }
+    if activations.iter().any(|x| !x.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+
+    let a = center_activations_f64(activations, n_samples, dim);
+    let frob_sq: f64 = a.iter().map(|&v| v * v).sum();
+    if frob_sq <= 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+
+    // Power iteration for largest singular value squared ||A||_2^2.
+    let mut state = seed;
+    let mut v: Vec<f64> = (0..dim)
+        .map(|_| {
+            if (splitmix64_next(&mut state) & 1) == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+        })
+        .collect();
+    let v0_norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    for x in &mut v {
+        *x /= v0_norm;
+    }
+    let mut u = vec![0.0f64; n_samples];
+    let mut sigma_sq = 0.0f64;
+    for _ in 0..power_iters {
+        u.fill(0.0);
+        for r in 0..n_samples {
+            let row = &a[r * dim..(r + 1) * dim];
+            let mut s = 0.0f64;
+            for c in 0..dim {
+                s += row[c] * v[c];
+            }
+            u[r] = s;
+        }
+        v.fill(0.0);
+        for r in 0..n_samples {
+            let row = &a[r * dim..(r + 1) * dim];
+            let ur = u[r];
+            for c in 0..dim {
+                v[c] += ur * row[c];
+            }
+        }
+        let vn = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if vn <= 0.0 {
+            return Err(LatentGeometryError::DegenerateInput);
+        }
+        sigma_sq = vn;
+        let inv = 1.0 / vn;
+        for x in &mut v {
+            *x *= inv;
+        }
+    }
+    let stable_rank = (frob_sq / sigma_sq).max(1.0);
+
+    // Renyi-2 rank = (Tr G)^2 / Tr(G^2). Note Tr(G) == ||A||_F^2.
+    let tr_g2 = if n_samples.min(dim) <= EXACT_JACOBI_THRESHOLD {
+        if n_samples <= dim {
+            let g = gram_from_f64(&a, n_samples, dim);
+            g.iter().map(|&x| x * x).sum::<f64>()
+        } else {
+            let mut cov = vec![0.0f64; dim * dim];
+            for r in 0..n_samples {
+                let row = &a[r * dim..(r + 1) * dim];
+                for i in 0..dim {
+                    let ri = row[i];
+                    for j in i..dim {
+                        cov[i * dim + j] += ri * row[j];
+                    }
+                }
+            }
+            let mut s = 0.0f64;
+            for i in 0..dim {
+                let d = cov[i * dim + i];
+                s += d * d;
+                for j in (i + 1)..dim {
+                    let o = cov[i * dim + j];
+                    s += 2.0 * o * o;
+                }
+            }
+            s
+        }
+    } else {
+        // Hutchinson Rademacher estimator: E[||A^T A w||_2^2] == Tr((A^T A)^2).
+        let probes = sketch_probes.max(1);
+        let mut est = 0.0f64;
+        let mut w = vec![0.0f64; dim];
+        let mut aw = vec![0.0f64; n_samples];
+        let mut ataw = vec![0.0f64; dim];
+        for _ in 0..probes {
+            for x in &mut w {
+                *x = if (splitmix64_next(&mut state) & 1) == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+            }
+            for r in 0..n_samples {
+                let row = &a[r * dim..(r + 1) * dim];
+                let mut s = 0.0f64;
+                for c in 0..dim {
+                    s += row[c] * w[c];
+                }
+                aw[r] = s;
+            }
+            ataw.fill(0.0);
+            for r in 0..n_samples {
+                let row = &a[r * dim..(r + 1) * dim];
+                let ar = aw[r];
+                for c in 0..dim {
+                    ataw[c] += ar * row[c];
+                }
+            }
+            est += ataw.iter().map(|&x| x * x).sum::<f64>();
+        }
+        est / (probes as f64)
+    };
+
+    let renyi2_rank = if tr_g2 > 0.0 {
+        ((frob_sq * frob_sq) / tr_g2).max(1.0)
+    } else {
+        1.0
+    };
+
+    Ok(FastSpectralRankReport {
+        stable_rank,
+        renyi2_rank,
+        frobenius_sq: frob_sq,
+        spectral_norm_sq: sigma_sq,
+    })
 }
 
 /// Computes pairwise Euclidean distance matrix (`n x n`, row-major) over `[n, dim]` rows.
@@ -865,4 +1309,622 @@ pub fn analyze_layer_trajectory(
         low_curvature_spans,
         precision_priority,
     }
+}
+
+/// Squared Bures-Wasserstein distance between two symmetric PSD matrices `a` and `b` (`m x m`):
+/// `Tr(A) + Tr(B) - 2 Tr((A^{1/2} B A^{1/2})^{1/2})`.
+/// Works cleanly on rank-deficient PSD matrices such as trace-normalized Gram matrices.
+pub fn bures_wasserstein_distance_sq(
+    a: &[f64],
+    b: &[f64],
+    m: usize,
+) -> Result<f64, LatentGeometryError> {
+    if m == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    let expected = m.saturating_mul(m);
+    if a.len() != expected || b.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: a.len().max(b.len()),
+        });
+    }
+    let (evals_a, vecs_a) = jacobi_symmetric_eigenpairs(a, m, 1e-12, 64)?;
+    let mut sqrt_ea = vec![0.0f64; m];
+    for i in 0..m {
+        sqrt_ea[i] = evals_a[i].max(0.0).sqrt();
+    }
+
+    // Build A^{1/2} = V * diag(sqrt(lambda)) * V^T.
+    let mut a_sqrt = vec![0.0f64; expected];
+    for i in 0..m {
+        for j in i..m {
+            let mut s = 0.0f64;
+            for k in 0..m {
+                s += vecs_a[i * m + k] * sqrt_ea[k] * vecs_a[j * m + k];
+            }
+            a_sqrt[i * m + j] = s;
+            a_sqrt[j * m + i] = s;
+        }
+    }
+
+    // tmp = A^{1/2} * B, mid = tmp * A^{1/2}.
+    let mut tmp = vec![0.0f64; expected];
+    for i in 0..m {
+        for j in 0..m {
+            let mut s = 0.0f64;
+            for k in 0..m {
+                s += a_sqrt[i * m + k] * b[k * m + j];
+            }
+            tmp[i * m + j] = s;
+        }
+    }
+    let mut mid = vec![0.0f64; expected];
+    for i in 0..m {
+        for j in i..m {
+            let mut s = 0.0f64;
+            for k in 0..m {
+                s += tmp[i * m + k] * a_sqrt[k * m + j];
+            }
+            mid[i * m + j] = s;
+            mid[j * m + i] = s;
+        }
+    }
+
+    let evals_mid = jacobi_symmetric_eigenvalues(&mid, m, 1e-12, 64)?;
+    let tr_a: f64 = (0..m).map(|i| a[i * m + i]).sum();
+    let tr_b: f64 = (0..m).map(|i| b[i * m + i]).sum();
+    let tr_sqrt: f64 = evals_mid.iter().map(|&e| e.max(0.0).sqrt()).sum();
+    Ok((tr_a + tr_b - 2.0 * tr_sqrt).max(0.0))
+}
+
+/// Separation report distinguishing 1D sink/bias dominance from true semantic rank collapse.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttractorSplitReport {
+    /// Mean cosine alignment of tokens/prompts to the layer mean vector `h_bar`.
+    pub mean_cosine_alignment: f64,
+    /// Variance share of the dominant uncentered mode `sigma_1^2 / sum_j sigma_j^2`.
+    pub top_mode_ratio: f64,
+    /// Effective rank of raw (uncentered) activations.
+    pub d_eff_raw: f64,
+    /// Effective rank after mean-centering (`h_i - h_bar`).
+    pub d_eff_centered: f64,
+    /// Effective rank after dropping the top centered mode `lambda_1` (deflated residual rank).
+    pub d_eff_deflated: f64,
+}
+
+/// Computes rotation-, permutation-, and scale-invariant attractor split metrics on `[n_samples, dim]`.
+pub fn layer_attractor_split(
+    activations: &[f32],
+    n_samples: usize,
+    dim: usize,
+) -> Result<AttractorSplitReport, LatentGeometryError> {
+    if n_samples < 3 || dim == 0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(dim);
+    if activations.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: activations.len(),
+        });
+    }
+    if activations.iter().any(|x| !x.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+
+    let mut mean = vec![0.0f64; dim];
+    let mut raw_f64 = vec![0.0f64; expected];
+    for r in 0..n_samples {
+        for c in 0..dim {
+            let v = activations[r * dim + c] as f64;
+            raw_f64[r * dim + c] = v;
+            mean[c] += v;
+        }
+    }
+    let inv_n = 1.0 / (n_samples as f64);
+    for m in &mut mean {
+        *m *= inv_n;
+    }
+    let mean_norm = mean.iter().map(|&x| x * x).sum::<f64>().sqrt();
+    let mut align_sum = 0.0f64;
+    if mean_norm > 0.0 {
+        for r in 0..n_samples {
+            let row = &raw_f64[r * dim..(r + 1) * dim];
+            let mut dot = 0.0f64;
+            let mut rn2 = 0.0f64;
+            for c in 0..dim {
+                dot += row[c] * mean[c];
+                rn2 += row[c] * row[c];
+            }
+            let rn = rn2.sqrt();
+            if rn > 0.0 {
+                align_sum += dot / (rn * mean_norm);
+            }
+        }
+    }
+    let mean_cosine_alignment = align_sum * inv_n;
+
+    let raw_evals = if n_samples.min(dim) > EXACT_JACOBI_THRESHOLD {
+        randomized_svd_eigenvalues(&raw_f64, n_samples, dim, 64, 16, 2, 0xA11_CE01)?
+    } else {
+        let g = gram_from_f64(&raw_f64, n_samples, dim);
+        jacobi_symmetric_eigenvalues(&g, n_samples, 1e-12, 64)?
+    };
+    let raw_clamped: Vec<f64> = raw_evals.into_iter().map(|e| e.max(0.0)).collect();
+    let raw_sum: f64 = raw_clamped.iter().sum();
+    if raw_sum <= 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    let top_mode_ratio = raw_clamped[0] / raw_sum;
+    let d_eff_raw = effective_rank_from_eigenvalues(&raw_clamped)?.effective_rank;
+
+    let centered = center_activations_f64(activations, n_samples, dim);
+    let c_evals = if n_samples.min(dim) > EXACT_JACOBI_THRESHOLD {
+        randomized_svd_eigenvalues(&centered, n_samples, dim, 64, 16, 2, 0xA11_CE02)?
+    } else {
+        let g = gram_from_f64(&centered, n_samples, dim);
+        jacobi_symmetric_eigenvalues(&g, n_samples, 1e-12, 64)?
+    };
+    let c_clamped: Vec<f64> = c_evals.into_iter().map(|e| e.max(0.0)).collect();
+    let d_eff_centered = effective_rank_from_eigenvalues(&c_clamped)?.effective_rank;
+    let d_eff_deflated = if c_clamped.len() >= 2 && c_clamped[1..].iter().sum::<f64>() > 0.0 {
+        effective_rank_from_eigenvalues(&c_clamped[1..])?.effective_rank
+    } else {
+        1.0
+    };
+
+    Ok(AttractorSplitReport {
+        mean_cosine_alignment,
+        top_mode_ratio,
+        d_eff_raw,
+        d_eff_centered,
+        d_eff_deflated,
+    })
+}
+
+/// Computes discrete Lyapunov-like angular contraction rate between layers `h_curr` and `h_next`:
+/// `lambda = E[ln(theta_{l+1}(i, j) / theta_l(i, j))]` using angular distance on `S^{D-1}`.
+/// Negative values indicate contraction toward an attractor; positive values indicate divergence.
+pub fn local_contraction_rate(
+    h_curr: &[f32],
+    h_next: &[f32],
+    n_samples: usize,
+    dim: usize,
+) -> Result<f64, LatentGeometryError> {
+    if n_samples < 2 || dim == 0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(dim);
+    if h_curr.len() != expected || h_next.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: h_curr.len().max(h_next.len()),
+        });
+    }
+
+    let normalize_rows = |mat: &[f32]| -> Vec<f64> {
+        let mut out = vec![0.0f64; expected];
+        for r in 0..n_samples {
+            let src = &mat[r * dim..(r + 1) * dim];
+            let norm = src
+                .iter()
+                .map(|&v| (v as f64) * (v as f64))
+                .sum::<f64>()
+                .sqrt();
+            if norm > 0.0 {
+                let inv = 1.0 / norm;
+                let dst = &mut out[r * dim..(r + 1) * dim];
+                for c in 0..dim {
+                    dst[c] = (src[c] as f64) * inv;
+                }
+            }
+        }
+        out
+    };
+
+    let u0 = normalize_rows(h_curr);
+    let u1 = normalize_rows(h_next);
+    let mut sum_log_ratio = 0.0f64;
+    let mut count = 0usize;
+
+    for i in 0..n_samples {
+        let a0 = &u0[i * dim..(i + 1) * dim];
+        let a1 = &u1[i * dim..(i + 1) * dim];
+        for j in (i + 1)..n_samples {
+            let b0 = &u0[j * dim..(j + 1) * dim];
+            let b1 = &u1[j * dim..(j + 1) * dim];
+            let mut d0 = 0.0f64;
+            let mut d1 = 0.0f64;
+            for c in 0..dim {
+                d0 += a0[c] * b0[c];
+                d1 += a1[c] * b1[c];
+            }
+            let th0 = d0.clamp(-1.0, 1.0).acos();
+            let th1 = d1.clamp(-1.0, 1.0).acos();
+            if th0 > 1e-9 && th1 > 1e-9 {
+                sum_log_ratio += (th1 / th0).ln();
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    Ok(sum_log_ratio / (count as f64))
+}
+
+/// Basin cohesion metrics over a pairwise distance matrix and discrete category labels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BasinCohesionReport {
+    /// Mean silhouette coefficient in `[-1.0, 1.0]`.
+    pub mean_silhouette: f64,
+    /// Mean fraction of top-`k` nearest neighbors sharing the same label.
+    pub knn_purity: f64,
+}
+
+/// Computes mean silhouette score and k-NN label purity from an `n x n` distance matrix.
+pub fn basin_cohesion(
+    dists: &[f64],
+    labels: &[usize],
+    n_samples: usize,
+    k: usize,
+) -> Result<BasinCohesionReport, LatentGeometryError> {
+    if n_samples < 3 || k == 0 || k >= n_samples {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(n_samples);
+    if dists.len() != expected || labels.len() != n_samples {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: dists.len(),
+        });
+    }
+
+    let mut sil_sum = 0.0f64;
+    let mut sil_cnt = 0usize;
+    let mut purity_sum = 0.0f64;
+
+    for i in 0..n_samples {
+        let li = labels[i];
+        let row = &dists[i * n_samples..(i + 1) * n_samples];
+
+        // Intra-cluster mean distance a(i) and nearest other-cluster mean distance b(i).
+        let mut same_sum = 0.0f64;
+        let mut same_cnt = 0usize;
+        let mut other_sums: Vec<(usize, f64, usize)> = Vec::new();
+        let mut nbrs: Vec<(usize, f64)> = Vec::with_capacity(n_samples - 1);
+
+        for (j, &lj) in labels.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let d = row[j];
+            nbrs.push((j, d));
+            if lj == li {
+                same_sum += d;
+                same_cnt += 1;
+            } else if let Some(entry) = other_sums.iter_mut().find(|e| e.0 == lj) {
+                entry.1 += d;
+                entry.2 += 1;
+            } else {
+                other_sums.push((lj, d, 1));
+            }
+        }
+
+        if same_cnt > 0 && !other_sums.is_empty() {
+            let a_i = same_sum / (same_cnt as f64);
+            let b_i = other_sums
+                .iter()
+                .map(|e| e.1 / (e.2 as f64))
+                .fold(f64::INFINITY, f64::min);
+            let denom = a_i.max(b_i);
+            let s_i = if denom > 0.0 {
+                (b_i - a_i) / denom
+            } else {
+                0.0
+            };
+            sil_sum += s_i;
+            sil_cnt += 1;
+        }
+
+        nbrs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        let hits = nbrs
+            .iter()
+            .take(k)
+            .filter(|(j, _)| labels[*j] == li)
+            .count();
+        purity_sum += (hits as f64) / (k as f64);
+    }
+
+    if sil_cnt == 0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    Ok(BasinCohesionReport {
+        mean_silhouette: sil_sum / (sil_cnt as f64),
+        knn_purity: purity_sum / (n_samples as f64),
+    })
+}
+
+/// Pairwise layer drift and recurrence matrices (`L x L`, row-major).
+#[derive(Debug, Clone)]
+pub struct LayerDriftRecurrenceReport {
+    pub num_layers: usize,
+    pub cka_matrix: Vec<f64>,
+    pub bw_distance_matrix: Vec<f64>,
+}
+
+/// Computes `L x L` Linear CKA and trace-normalized Gram Bures-Wasserstein distance matrices
+/// across a stack of layers sharing the same `n_samples` probes (dimensions may differ per layer).
+pub fn layer_drift_and_recurrence(
+    layers: &[(&[f32], usize)],
+    n_samples: usize,
+) -> Result<LayerDriftRecurrenceReport, LatentGeometryError> {
+    let l = layers.len();
+    if l == 0 || n_samples < 2 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+
+    let mut norm_grams: Vec<Vec<f64>> = Vec::with_capacity(l);
+    let mut gram_norms: Vec<f64> = Vec::with_capacity(l);
+    for &(acts, dim) in layers {
+        if dim == 0 || acts.len() != n_samples.saturating_mul(dim) {
+            return Err(LatentGeometryError::ShapeMismatch {
+                expected: n_samples * dim,
+                got: acts.len(),
+            });
+        }
+        let centered = center_activations_f64(acts, n_samples, dim);
+        let mut g = gram_from_f64(&centered, n_samples, dim);
+        let tr: f64 = (0..n_samples).map(|i| g[i * n_samples + i]).sum();
+        if tr <= 0.0 {
+            return Err(LatentGeometryError::DegenerateInput);
+        }
+        let inv_tr = 1.0 / tr;
+        for v in &mut g {
+            *v *= inv_tr;
+        }
+        let gn = g.iter().map(|&v| v * v).sum::<f64>().sqrt();
+        norm_grams.push(g);
+        gram_norms.push(gn);
+    }
+
+    let mut cka_matrix = vec![0.0f64; l * l];
+    let mut bw_distance_matrix = vec![0.0f64; l * l];
+    for a in 0..l {
+        cka_matrix[a * l + a] = 1.0;
+        bw_distance_matrix[a * l + a] = 0.0;
+        for b in (a + 1)..l {
+            let dot: f64 = norm_grams[a]
+                .iter()
+                .zip(&norm_grams[b])
+                .map(|(x, y)| x * y)
+                .sum();
+            let cka = (dot / (gram_norms[a] * gram_norms[b])).clamp(0.0, 1.0);
+            let bw =
+                bures_wasserstein_distance_sq(&norm_grams[a], &norm_grams[b], n_samples)?.sqrt();
+            cka_matrix[a * l + b] = cka;
+            cka_matrix[b * l + a] = cka;
+            bw_distance_matrix[a * l + b] = bw;
+            bw_distance_matrix[b * l + a] = bw;
+        }
+    }
+
+    Ok(LayerDriftRecurrenceReport {
+        num_layers: l,
+        cka_matrix,
+        bw_distance_matrix,
+    })
+}
+
+/// Computes mean Jaccard persistence of top-`k` neighbor sets between consecutive layers
+/// and across the full `L x L` matrix (invariant to monotone nonlinear metric distortions).
+pub fn knn_persistence(
+    dist_matrices: &[Vec<f64>],
+    n_samples: usize,
+    k: usize,
+) -> Result<(Vec<f64>, Vec<f64>), LatentGeometryError> {
+    let l = dist_matrices.len();
+    if l == 0 || n_samples < 2 || k == 0 || k >= n_samples {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(n_samples);
+    let mut nbr_sets: Vec<Vec<Vec<usize>>> = Vec::with_capacity(l);
+    for dm in dist_matrices {
+        if dm.len() != expected {
+            return Err(LatentGeometryError::ShapeMismatch {
+                expected,
+                got: dm.len(),
+            });
+        }
+        let mut per_pt = Vec::with_capacity(n_samples);
+        for i in 0..n_samples {
+            let row = &dm[i * n_samples..(i + 1) * n_samples];
+            let mut nbrs: Vec<(usize, f64)> = (0..n_samples)
+                .filter(|&j| j != i)
+                .map(|j| (j, row[j]))
+                .collect();
+            nbrs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            nbrs.truncate(k);
+            per_pt.push(nbrs.into_iter().map(|(j, _)| j).collect());
+        }
+        nbr_sets.push(per_pt);
+    }
+
+    let jaccard_mean = |a: &[Vec<usize>], b: &[Vec<usize>]| -> f64 {
+        let mut sum = 0.0f64;
+        for i in 0..n_samples {
+            let mut inter = 0usize;
+            for x in &a[i] {
+                if b[i].contains(x) {
+                    inter += 1;
+                }
+            }
+            let union = a[i].len() + b[i].len() - inter;
+            sum += if union > 0 {
+                (inter as f64) / (union as f64)
+            } else {
+                1.0
+            };
+        }
+        sum / (n_samples as f64)
+    };
+
+    let mut matrix = vec![1.0f64; l * l];
+    for a in 0..l {
+        for b in (a + 1)..l {
+            let j = jaccard_mean(&nbr_sets[a], &nbr_sets[b]);
+            matrix[a * l + b] = j;
+            matrix[b * l + a] = j;
+        }
+    }
+    let consecutive: Vec<f64> = (0..l.saturating_sub(1))
+        .map(|i| matrix[i * l + (i + 1)])
+        .collect();
+    Ok((consecutive, matrix))
+}
+
+/// Intrinsic dimension estimates from the TwoNN ratio estimator (Facco et al., 2017).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TwoNnReport {
+    /// Exact Pareto MLE `M / sum ln(r2 / r1)`.
+    pub dim_mle: f64,
+    /// Robust 90%-trimmed linear fit through the origin of `-ln(1 - F_emp(mu))` vs `ln(mu)`.
+    pub dim_trimmed: f64,
+    /// Number of valid non-degenerate points used.
+    pub valid_points: usize,
+}
+
+/// Estimates intrinsic manifold dimension via TwoNN ratios `mu_i = r_{i,2} / r_{i,1}`
+/// from an `n x n` pairwise distance matrix.
+pub fn intrinsic_dim_twonn(
+    dists: &[f64],
+    n_samples: usize,
+) -> Result<TwoNnReport, LatentGeometryError> {
+    if n_samples < 3 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(n_samples);
+    if dists.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: dists.len(),
+        });
+    }
+
+    let mut mus: Vec<f64> = Vec::with_capacity(n_samples);
+    for i in 0..n_samples {
+        let row = &dists[i * n_samples..(i + 1) * n_samples];
+        let mut r1 = f64::INFINITY;
+        let mut r2 = f64::INFINITY;
+        for (j, &d) in row.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            if d < r1 {
+                r2 = r1;
+                r1 = d;
+            } else if d < r2 {
+                r2 = d;
+            }
+        }
+        if r1.is_finite() && r2.is_finite() && r1 > 1e-12 && r2 > r1 {
+            mus.push(r2 / r1);
+        }
+    }
+    if mus.len() < 3 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    let m = mus.len();
+    let log_sum: f64 = mus.iter().map(|mu| mu.ln()).sum();
+    if log_sum <= 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    let dim_mle = (m as f64) / log_sum;
+
+    mus.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let m_trim = (((m as f64) * 0.9).floor() as usize).max(2).min(m);
+    let mut num = 0.0f64;
+    let mut den = 0.0f64;
+    for (idx, &mu) in mus.iter().take(m_trim).enumerate() {
+        let f_emp = ((idx + 1) as f64) / ((m + 1) as f64);
+        let x = mu.ln();
+        let y = -(1.0 - f_emp).ln();
+        num += x * y;
+        den += x * x;
+    }
+    let dim_trimmed = if den > 0.0 { num / den } else { dim_mle };
+
+    Ok(TwoNnReport {
+        dim_mle,
+        dim_trimmed,
+        valid_points: m,
+    })
+}
+
+/// Consolidated invariant audit across all layers `0..L`.
+#[derive(Debug, Clone)]
+pub struct FullLayerAttractorAudit {
+    pub splits: Vec<AttractorSplitReport>,
+    pub contraction_rates: Vec<f64>,
+    pub basin_cohesion: Option<Vec<BasinCohesionReport>>,
+    pub drift_recurrence: LayerDriftRecurrenceReport,
+    pub knn_persistence_consecutive: Vec<f64>,
+    pub knn_persistence_matrix: Vec<f64>,
+    pub twonn_dims: Vec<TwoNnReport>,
+}
+
+/// Runs all 6 rotation-, permutation-, and scale-invariant layer attractor diagnostics
+/// in a single call across `layers: &[(&[f32], dim)]`.
+pub fn analyze_layer_attractors(
+    layers: &[(&[f32], usize)],
+    n_samples: usize,
+    labels: Option<&[usize]>,
+    k: usize,
+) -> Result<FullLayerAttractorAudit, LatentGeometryError> {
+    if layers.is_empty() || n_samples < 4 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+
+    let mut splits = Vec::with_capacity(layers.len());
+    let mut dists_all = Vec::with_capacity(layers.len());
+    let mut twonn_dims = Vec::with_capacity(layers.len());
+    let mut cohesions = if labels.is_some() {
+        Some(Vec::with_capacity(layers.len()))
+    } else {
+        None
+    };
+
+    for &(acts, dim) in layers {
+        splits.push(layer_attractor_split(acts, n_samples, dim)?);
+        let dm = pairwise_euclidean_distances(acts, n_samples, dim)?;
+        twonn_dims.push(intrinsic_dim_twonn(&dm, n_samples)?);
+        if let (Some(lbls), Some(ref mut out)) = (labels, cohesions.as_mut()) {
+            out.push(basin_cohesion(&dm, lbls, n_samples, k)?);
+        }
+        dists_all.push(dm);
+    }
+
+    let mut contraction_rates = Vec::with_capacity(layers.len().saturating_sub(1));
+    for w in layers.windows(2) {
+        if w[0].1 == w[1].1 {
+            contraction_rates.push(local_contraction_rate(w[0].0, w[1].0, n_samples, w[0].1)?);
+        } else {
+            contraction_rates.push(f64::NAN);
+        }
+    }
+
+    let drift_recurrence = layer_drift_and_recurrence(layers, n_samples)?;
+    let (knn_persistence_consecutive, knn_persistence_matrix) =
+        knn_persistence(&dists_all, n_samples, k)?;
+
+    Ok(FullLayerAttractorAudit {
+        splits,
+        contraction_rates,
+        basin_cohesion: cohesions,
+        drift_recurrence,
+        knn_persistence_consecutive,
+        knn_persistence_matrix,
+        twonn_dims,
+    })
 }
