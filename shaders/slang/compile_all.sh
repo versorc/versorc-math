@@ -25,6 +25,8 @@ KERNELS=(
     "quat_batch:versorc_quat_batch:spirv_1_3"
     "sta_batch:versorc_sta_batch:spirv_1_3"
     "quant_lattice_batch:versorc_quant_lattice_batch:spirv_1_3"
+    "manifold_grid_batch:versorc_manifold_grid_batch:spirv_1_3"
+    "stat_latent_batch:versorc_stat_latent_batch:spirv_1_3"
 )
 
 TMP_DIR="$(mktemp -d)"

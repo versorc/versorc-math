@@ -27,11 +27,16 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24153329.svg)](https://doi.org/10.5281/zenodo.24153329)
 [![CI](https://github.com/versorc/versorc-math/actions/workflows/ci.yml/badge.svg)](https://github.com/versorc/versorc-math/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
+[![GPU: CUDA & Vulkan Slang AOT](https://img.shields.io/badge/Compute-CUDA%20%7C%20Vulkan%20(Slang%20AOT)-green.svg)](https://github.com/versorc/versorc-math)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/versorc/versorc-math/pulls)
 
-**VERSORC-MATH** is a low-level **Clifford Geometric Algebra (GA)**, **64-Byte DOP Versor Kernel (`VrcLine64` / `VrcBlock64` / `VrcQuire64`)**, **Linear-Scaling Quantum Chemistry (`Cl3Rotor`, `CgaSphere64`, $O(N)$ BCSR SP2)**, and **Geometric Quantization** engine written in pure Rust with zero required runtime dependencies. It provides **PyO3** native Python bindings with zero-copy PEP 3118 buffer interoperability (compatible with external tools such as `numpy` and JSON schemas for `ganja.js` without bundling them) and an additive **Universal GPU (`Slang AOT` -> Vulkan SPIR-V + CUDA PTX/NVRTC + CPU SIMD fallback)** layer.
+**Pure-Rust Clifford Geometric Algebra, 64-byte DOP versor kernels, exact 448-bit reductions, statistical manifolds, 0D grid topology, and 14 Slang AOT GPU kernels (`Vulkan SPIR-V` + `CUDA PTX/NVRTC` + `CPU SIMD`) — zero required runtime dependencies.** Ships zero-copy PyO3 bindings, PEP 561 `.pyi` stubs, and the `versorc-math` CLI under the **Apache License 2.0**.
 
-Released under the **Apache License 2.0**.
+| What You Can Run Today (`v0.2.5`) | Rust / Python / CLI | Practical Outcome |
+| :--- | :--- | :--- |
+| **Geometric Algebra, DOP & Quantum Chemistry** | `Cl3`, `PgaMotor`, `CgaSphere64`, `Cl3Rotor`, `VrcLine64`/`Quire64`, `sp2` | Branchless `SE(3)`/`CGA` transforms, cancellation-free reductions, `O(N)` BCSR SP2 |
+| **LLM / Embedding Geometry & Preconditioning** | `latent_geometry`, `DyadicWalshVersor`, `versorc-math representations` / `precondition` | Spectral rank, unbiased `HSIC_1` CKA (+ null control), BW, TwoNN, `E8`/`C4`/`TQ64`/`KvQ8` probes |
+| **Regime Shifts & 2D Field Topology** | `stat_manifold`, `manifold_grid`, `versorc-math series` / `fields` | Scale-invariant Fisher-Rao changepoints, `K`/`H` curvature, `cond(g)`, Elder-rule 0D persistence, GPU batch |
 
 ### Architecture & Live Verification (`v0.2.5`)
 
@@ -58,13 +63,14 @@ cargo test --release --test test_sp2_audit -- --nocapture
 5. [Quickstart Guides](#quickstart-guides)
 6. [Backend Math Kernel: `VrcLine64` (64-Byte DOP Clifford Engine)](#backend-math-kernel-vrcline64-64-byte-dop-clifford-engine)
 7. [Linear-Scaling Quantum Chemistry & Rotor Basis (`rotor_basis`, `CgaSphere64`, `sp2`)](#linear-scaling-quantum-chemistry--rotor-basis-rotor_basis-cgasphere64-sp2)
-8. [Integrating `versorc-math` as a Low-Level Mathematical Backend](#integrating-versorc-math-as-a-low-level-mathematical-backend)
-9. [Hardware & Microarchitectural Benchmarks](#hardware--microarchitectural-benchmarks)
-10. [Universal GPU Compute Shaders](#universal-gpu-compute-shaders-slang-aot-cuda--vulkan--cpu-fallback)
-11. [Verification Scope & Domain Boundaries](#verification-scope--domain-boundaries)
-12. [Collaboration & Contact](#collaboration--contact)
-13. [Citation](#citation)
-14. [License](#license)
+8. [Statistical Manifolds, 2D Curvature Grids & Latent Geometry (`v0.2.5`)](#statistical-manifolds-2d-curvature-grids--latent-geometry-v025)
+9. [Integrating `versorc-math` as a Low-Level Mathematical Backend](#integrating-versorc-math-as-a-low-level-mathematical-backend)
+10. [Hardware & Microarchitectural Benchmarks](#hardware--microarchitectural-benchmarks)
+11. [Universal GPU Compute Shaders](#universal-gpu-compute-shaders-slang-aot-cuda--vulkan--cpu-fallback)
+12. [Verification Scope & Domain Boundaries](#verification-scope--domain-boundaries)
+13. [Collaboration & Contact](#collaboration--contact)
+14. [Citation](#citation)
+15. [License](#license)
 
 ---
 
@@ -262,9 +268,9 @@ versorc-math = "0.2.5"
 # Optional features: "gpu-universal", "vulkan", "cuda", "python", "bytemuck", "serde", "audit"
 ```
 
-### 2. Python Package (`PyPI`, 36 Exported Symbols)
+### 2. Python Package (`PyPI`, 42 Exported Symbols)
 
-See the dedicated Python guide, 36-symbol API table, 6 copy-paste recipes, and conventions in [README_PYPI.md](https://github.com/versorc/versorc-math/blob/main/README_PYPI.md) ([PyPI](https://pypi.org/project/versorc-math/)).
+See the dedicated Python guide, 42-symbol API table, 10 copy-paste recipes (including `stat_manifold`, `manifold_grid`, `latent_geometry`, and `workflows`), and conventions in [README_PYPI.md](https://github.com/versorc/versorc-math/blob/main/README_PYPI.md) ([PyPI](https://pypi.org/project/versorc-math/)).
 
 ```bash
 pip install versorc-math
@@ -274,7 +280,7 @@ pip install versorc-math
 import versorc_math as vm
 
 ctx = vm.UniversalComputeContext.init("auto")  # CUDA -> Vulkan -> CPU-SIMD
-vm.catalog(section="gpu")                      # Static API & backend tree
+vm.catalog(section="manifolds")                # Static API & backend tree
 report = vm.audit.run_gpu_audit(backends="available", reference="cpu", print_report=False)
 ```
 
@@ -334,6 +340,47 @@ In addition to fixed-point DOP kernels and LLM quantization, `versorc-math` prov
 
 ---
 
+## Statistical Manifolds, 2D Curvature Grids & Latent Geometry (`v0.2.5`)
+
+Built purely on existing `versorc-math` primitives (`VrcQuire64`, `PoincarePoint64`, `DyadicWalshVersor`, and the 64-byte quantization codecs) with zero new runtime dependencies:
+
+| Module | Key Entry Points | Scope & Explicit Guards |
+| :--- | :--- | :--- |
+| **`versorc_math::stat_manifold`** | `exact_moments_auto_scaled`, `GaussianManifoldPoint64`, `FisherTrajectory64`, `changepoint_disjoint`, `CauchyManifoldPoint64`, `ExponentialManifold1D`, `DiagGaussianManifold64`, `product_manifold_distance` | Exact power-of-two prescaled `VrcQuire64` moments (`AUTO_SCALE_BASE_EXP = -224`), Fisher-Rao `H^2` metrics (`sqrt(2) * d_{B^2}` Gaussian, `1/sqrt(2) * d_{B^2}` Cauchy), `from_moments_checked` / `from_params_checked`, `on_quire_issue="raise" \| "report"` |
+| **`versorc_math::manifold_grid`** | `ManifoldGrid2D`, `discrete_gradient_and_hessian`, `gaussian_and_mean_curvature`, `pullback_metric_2d`, `condition_numbers`, `regularized_inverse`, `persistence_0d_sublevel/superlevel`, `betti0_curve_1d`, `gradient_flow_paths_with_status`, `basin_segmentation` | NaN-masked finite differences (`is_interior_stencil`), Monge-patch `K` / `H`, pullback `g_ij`, spectral `cond(g)` & ridge inverse, Elder-rule 0D persistence (4/8-conn), 1D Betti-0 curves, explicit `FlowTermination` reasons |
+| **`versorc_math::latent_geometry`** | `effective_rank_from_activations`, `fast_spectral_ranks`, `linear_cka_unbiased`, `bures_wasserstein_distance_sq`, `rate_distortion_profile`, `intrinsic_dim_twonn`, `analyze_layer_attractors`, `gromov_delta_hyperbolicity` | Scale-invariant covariance effective rank (exact Jacobi `min(N, D) <= 256`, Randomized SVD above), unbiased `HSIC_1` CKA, PSD-checked Bures-Wasserstein, GA codec rate-distortion probes, TwoNN with duplicate filtering, 6 layer attractor invariants |
+| **`versorc_math.workflows`** *(Python)* | `series_regime_analysis`, `field_topology_analysis`, `representation_geometry`, `distribution_preconditioning`, `examples/run_manifold_study.py` | Domain-agnostic public workflows with equal-coverage masks, PCA whitening gates, Elder-rule 0D persistence, checkerboard subgrid splitting, row-permuted CKA null controls, lazy NumPy import, and optional `backend="auto"\|"vulkan"\|"cuda"\|"cpu"` GPU acceleration |
+
+Checked super-accumulator reductions return `(f64, u8)` without discarding status flags:
+
+```rust
+use versorc_math::kernels::VrcQuire64;
+use versorc_math::manifold_grid::ManifoldGrid2D;
+use versorc_math::stat_manifold::exact_moments_auto_scaled;
+
+let (sum, meta) = VrcQuire64::sum_f64_exact_checked(&[1.0e20, 1.0, -1.0e20]);
+assert_eq!((sum, meta), (1.0, 0));
+
+let (mu, sigma) = exact_moments_auto_scaled(&[4.58e-24, 9.16e-24, 1.374e-23], 0).unwrap();
+assert!(mu > 0.0 && sigma > 0.0);
+
+let vals: Vec<f64> = (0..25).map(|i| ((i / 5) as f64 - 2.0).powi(2) + ((i % 5) as f64 - 2.0).powi(2)).collect();
+let grid = ManifoldGrid2D::new(5, 5, 1.0, 1.0, vals).unwrap();
+assert_eq!(grid.basin_segmentation().sinks, vec![(2, 2)]);
+```
+
+```bash
+versorc-math schemas field_topology_analysis
+versorc-math precondition --distribution dirac --dim 768 --out report.json
+python examples/run_manifold_study.py examples/study_configs/preconditioning_dirac.json --out report.json
+```
+
+Quick PyPI CLI entry points (all built into `versorc-math` with zero mandatory dependencies; optional `numpy` is loaded lazily for NPZ/synthetic array workflows): `versorc-math series` (CSV/JSON/NPZ regime shifts), `versorc-math fields` (2D curvature, pullback conditioning, 0D persistence, GPU batch), `versorc-math representations` (effective rank, unbiased CKA, BW, TwoNN, attractors, GPU pairwise L2), `versorc-math precondition`, `versorc-math catalog`, and `versorc-math audit`.
+
+*Domain notes:* `DyadicWalshVersor` uses block-diagonal transforms (`block_size = 256`, `128`, or `64`) for non-power-of-two dimensions divisible by `64` (such as `768` or `3072`); chain passes with coordinate permutations for global cross-block mixing. Whiten collinear descriptor channels and inspect `cond(g)` before inverting `pullback_metric_2d`. Full copy-paste Rust and Python recipes live in [README_CRATES.md](https://github.com/versorc/versorc-math/blob/main/README_CRATES.md) and [README_PYPI.md](https://github.com/versorc/versorc-math/blob/main/README_PYPI.md).
+
+---
+
 ## Integrating `versorc-math` as a Low-Level Mathematical Backend
 
 `versorc-math` compiles with **zero required runtime dependencies** (`vulkan`, `cuda`, `gpu-universal`, `python`, `bytemuck`, `serde`, and `audit` are opt-in feature flags; benchmark rivals live strictly in `[dev-dependencies]`). All SIMD kernels provide safe runtime-dispatched `*_auto` wrappers (`matvec_clifford_3bit_auto`, `dot_clifford_3bit_cache_line_auto`, `process_row_gustavson_auto`, `cpu_supports_avx2_fma`) with portable scalar fallback on non-AVX2 hosts. Its `#[repr(C, align(64))]` data structures are designed to serve as a drop-in mathematical backend across ecosystems:
@@ -356,6 +403,7 @@ let vecs = [[1.0_f32, 0.0, 0.0]; 8];
 let rotor = VrcRotor3DBatch8::from_quats_f32(&quats);
 let v_in = VrcVec3Batch8::from_vecs_f32(&vecs);
 let v_out = rotor.sandwich_vec3_auto(&v_in).to_vecs_f32();
+assert!(v_out[0][1] > 0.99);
 ```
 
 ---
@@ -400,7 +448,7 @@ cargo test --release --test test_quantization_static_benchmark -- --nocapture
 
 ## Universal GPU Compute Shaders (`Slang AOT`: CUDA + Vulkan + CPU Fallback)
 
-`versorc-math` maintains all 12 compute kernels as single-source Slang modules under `shaders/slang/`, compiled ahead-of-time via `shaders/slang/compile_all.sh` and embedded directly in Rust with `include_bytes!` / `include_str!` (zero `libslang.so` runtime dependency; legacy `.comp`/`.glsl` sources are archived in `shaders/legacy_glsl/`):
+`versorc-math` maintains all 14 compute kernels as single-source Slang modules under `shaders/slang/`, compiled ahead-of-time via `shaders/slang/compile_all.sh` and embedded directly in Rust with `include_bytes!` / `include_str!` (zero `libslang.so` runtime dependency; legacy `.comp`/`.glsl` sources are archived in `shaders/legacy_glsl/`):
 
 - **SPIR-V 1.3 (`shaders/*.spv`, validated against Vulkan 1.1):** Vulkan 1.1+ capable discrete and integrated GPUs on Linux and Windows, and macOS via MoltenVK (`VK_KHR_portability_enumeration` / `VK_KHR_portability_subset` enabled dynamically when advertised).
 - **CUDA PTX (`shaders/ptx/*.ptx`) + NVRTC fallback (`shaders/ptx/*.kernel.cu` + `slang_cuda_prelude.cuh`):** CUDA-capable GPUs (SM 7.5+) via `cudarc` `dynamic-loading`, with `SmartCudaBuffer` adaptive memory management and automatic NVRTC compilation when a host CUDA driver is older than the embedded PTX version.
@@ -412,6 +460,7 @@ Embedded kernels:
 - `ga_cl3_batch`, `cl2_batch`, `poincare_mobius_batch`: Batched $\mathcal{Cl}(3,0)$ (`0..=12`), planar $\mathcal{Cl}(2,0)$ (`0..=4`), and Poincaré ball Möbius / geodesic ops (`0..=5`).
 - `quat_batch`, `sta_batch`, `quant_lattice_batch`: Batched Quaternion/DualQuaternion transforms, Spacetime Algebra $\mathcal{Cl}(1,3)$ Minkowski intervals & Dirac bilinear covariants, Conway–Sloane $E_8$/$D_8$ lattice projections, and 8-pt FWHT.
 - `rope`, `silu_mul`, `rmsnorm`, `vec_add`: Transformer primitive kernels.
+- `manifold_grid_batch`, `stat_latent_batch`: NaN-masked 2D curvature / pullback / spectral conditioning (`0..=2`), Gaussian & Cauchy Fisher-Rao pairs (`0..=1`), and pairwise Euclidean L2 matrices (`2`).
 
 ### Measured CPU vs. GPU vs. Industrial Reference (`numpy.float64`, v0.2.2)
 
@@ -469,6 +518,23 @@ Median latency across 15 timed iterations (5 warmup) comparing CPU, one-shot PCI
 
 Chained 3-op workload (`silu_mul -> vec_add -> rmsnorm` with `synchronize=False` batching and 256-thread `rmsnorm`, zero intermediate host copies): at `N=65,536`, `VK VRAM = 0.148 ms`, `CU VRAM = 0.112 ms`; at `N=524,288`, `VK VRAM = 0.666 ms` (`rmsnorm` alone `0.640 ms`), `CU VRAM = 0.822 ms` (`rmsnorm` alone `0.786 ms`). Relative error vs CPU (`|a - b| / max(|b|, 1.0)`) is `<= 2.86e-06` (VK) and `<= 1.91e-06` (CU) for all tested kernels except random `cl2_batch` inversions near null elements (`7.31e-04` VK / `1.44e-03` CU, dominated by condition-number amplification around `~2.7e4`). Note that `__cuda_array_interface__` is exposed exclusively on CUDA-resident buffers and raises `AttributeError` on Vulkan and host buffers.
 
+### Measured `v0.2.5` Manifold & Topology GPU Kernels (CPU vs. Vulkan vs. CUDA)
+
+Median latency (5 warmup / 15 timed iterations for grids & Fisher-Rao; 2 warmup / 9 timed for pairwise L2) on the same discrete GPU class (`SM 8.9`, Vulkan + CUDA) vs. pure-Rust CPU (`f64` reference and `f32` fallback), including max relative error (`|a - b| / max(|b|, 1.0)`) and exact `NaN`/`Inf` mask parity:
+
+| Kernel / Op (Shape) | CPU `f64` (`ms`) | CPU `f32` (`ms`) | VK 1-shot (`ms`) | VK VRAM (`ms`) | CU 1-shot (`ms`) | CU VRAM (`ms`) | Max Rel Err vs `f64` (VK / CU) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `curvature_kh` (`256x256`) | 4.353 | 1.223 | 0.418 | **0.042** | 0.416 | **0.012** | `3.71e-08` / `3.71e-08` |
+| `curvature_kh` (`512x512`) | 18.015 | 5.122 | 1.828 | **0.071** | 1.618 | **0.028** | `8.50e-08` / `8.48e-08` |
+| `pullback_2d` (`256x256x16`) | 6.931 | 4.703 | 1.237 | **0.216** | 0.991 | **0.268** | `3.71e-07` / `3.71e-07` |
+| `pullback_spectral` (`256x256x16`) | 6.931 | 5.606 | 1.771 | **0.242** | 1.569 | **0.277** | `1.25e-06` / `1.15e-06` |
+| `fisher_rao_gaussian` (`N=65,536`) | — | 1.084 | 0.243 | **0.044** | 0.194 | **0.010** | `5.72e-07` / `3.63e-07` |
+| `fisher_rao_cauchy` (`N=65,536`) | — | 1.070 | 0.230 | **0.031** | 0.188 | **0.008** | `2.40e-07` / `2.31e-07` |
+| `pairwise_l2` (`256x128`) | 4.13 | 6.76 | 0.54 | **0.424** | 0.35 | **0.239** | `3.76e-07` / `3.66e-07` |
+| `pairwise_l2` (`512x128`) | 16.75 | 27.27 | 1.95 | **1.502** | 1.22 | **0.910** | `4.44e-07` / `4.22e-07` |
+| `pairwise_l2` (`1024x128`) | 66.07 | — | 5.65 | **4.068** | 4.50 | **2.667** | `4.60e-07` / `4.22e-07` |
+| `pairwise_l2` (`1024x512`) | 258.47 | — | 13.23 | **11.980** | 12.84 | **11.987** | `7.73e-07` / `7.73e-07` |
+
 Verify universal GPU parity (`CPU == Vulkan .spv == CUDA .ptx` + NVRTC fallback) and hardened audits:
 ```bash
 cargo test --features gpu-universal --test test_universal_gpu -- --nocapture
@@ -498,7 +564,7 @@ To maintain strict scientific transparency, `versorc-math` distinguishes explici
 - **Finite-Temperature / Metallic `sp2` Solver ($\Delta_{\text{HL}} = 0$):** Zero-gap / fractional-occupation metallic systems cleanly return `converged = false` for dense EVD fallback; finite-temperature Fermi–Dirac / TRS4 purification is not yet implemented.
 - **Full-Scale Real LLM Checkpoint Perplexity:** Standalone tests cover adversarial mathematical distributions, post-`softmax` attention KL, and 32-layer synthetic residual stacks, but not end-to-end WikiText/MMLU perplexity on multi-billion-parameter pretrained checkpoints (validated in downstream LLM runtimes).
 - **Direct VRAM-to-Display Interop:** Interoperability between `DeviceBufferF32` and OpenGL/VTK/PyVista vertex buffers is excluded to keep zero mandatory runtime dependencies; use `.download()` for visualization.
-- **Headless GPU Execution in CI:** GitHub Actions validates all 12 Slang AOT kernel sets (SPIR-V via `spirv-val`, PTX, and NVRTC fallback files), runs `clippy` and `--no-run` builds for `vulkan`, `cuda`, `gpu-universal`, and `python,gpu-universal`, and cross-checks `gpu-universal` compilation on `macos-15` and `windows-latest`; live Vulkan/CUDA numerical parity runs locally on GPU hardware (software Vulkan CI via Mesa Lavapipe is planned).
+- **Headless GPU Execution in CI:** GitHub Actions validates all 14 Slang AOT kernel sets (SPIR-V via `spirv-val`, PTX, and NVRTC fallback files), runs `clippy` and `--no-run` builds for `vulkan`, `cuda`, `gpu-universal`, and `python,gpu-universal`, and cross-checks `gpu-universal` compilation on `macos-15` and `windows-latest`; live Vulkan/CUDA numerical parity runs locally on GPU hardware (software Vulkan CI via Mesa Lavapipe is planned).
 
 ---
 
@@ -517,7 +583,7 @@ If you utilize `versorc-math` in your research, academic publications, or open-s
 ```bibtex
 @software{versorc_math_2026,
   author       = {{The VersorC Project Contributors}},
-  title        = {versorc-math: Clifford Geometric Algebra and Versor Quantization Engine},
+  title        = {versorc-math: Clifford Geometric Algebra, Statistical Manifolds, and Slang AOT Versor Engine},
   year         = 2026,
   publisher    = {Zenodo},
   version      = {0.2.5},

@@ -80,6 +80,9 @@ versorc-math/
 │   │   ├── mod.rs           # Reexports for O(N) block-sparse Niklasson SP2
 │   │   ├── bcsr.rs          # 64-byte aligned BCSR blocks & Gustavson SpGEMM (AVX2/FMA *_auto)
 │   │   └── sp2.rs           # Gershgorin spectral rescaling & dynamic norm-pruning SP2
+│   ├── stat_manifold.rs     # Fisher-Rao Gaussian/Cauchy/Exponential/Diag manifolds & Quire moments
+│   ├── manifold_grid.rs     # NaN-masked 2D discrete derivatives, curvature, pullback metric & basins
+│   ├── latent_geometry.rs   # Spectral rank (Jacobi/RSVD), unbiased CKA, BW, TwoNN & layer attractors
 │   ├── reduction/
 │   │   ├── mod.rs
 │   │   └── cartan_dieudonne.rs # Orthogonal matrix factorizer into 1-versors
@@ -87,10 +90,10 @@ versorc-math/
 │   │   ├── mod.rs           # Vulkan compute engine & persistent VulkanRawBuffer batching
 │   │   ├── shaders.rs       # Embedded Slang AOT SPIR-V, CUDA PTX, NVRTC kernels & push constants
 │   │   └── universal.rs     # UniversalComputeContext (CUDA -> Vulkan -> CPU-SIMD fallback)
-│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings (36 exported symbols)
+│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings (42 exported symbols)
 │   ├── serde_interop.rs     # Optional serde JSON null <-> f32::NAN helpers
 │   └── audit/               # Optional 256-bit oracle, Cl3Rotor, Poincare & GPU audit suite
-├── shaders/                 # 12 Slang AOT kernels: slang/, SPIR-V 1.3 (*.spv), ptx/ (PTX + NVRTC)
+├── shaders/                 # 14 Slang AOT kernels: slang/, SPIR-V 1.3 (*.spv), ptx/ (PTX + NVRTC)
 ├── benches/                 # Criterion & hardware benchmarks (7 suites: CPU, Vulkan, SP2 scaling)
 └── tests/                   # Integration test battery (35 ground-truth, GPU & regression suites)
 ```

@@ -180,7 +180,7 @@ DONE:
     }
 }
 
-fn assert_contexts_match_all_12_kernels(
+fn assert_contexts_match_all_14_kernels(
     ctx_a: &UniversalComputeContext,
     ctx_b: &UniversalComputeContext,
     label: &str,
@@ -543,18 +543,141 @@ fn assert_contexts_match_all_12_kernels(
             }
         }
     }
+
+    // 13. ManifoldGridBatch (op_codes 0=K/H, 1=pullback, 2=spectral conditioning, NaN-aware)
+    let (mg_r, mg_c, mg_d) = (9usize, 11usize, 3usize);
+    let mut mg_scalar: Vec<f32> = Vec::with_capacity(mg_r * mg_c);
+    for r in 0..mg_r {
+        for c in 0..mg_c {
+            let x = r as f32 - 4.0;
+            let y = c as f32 - 5.0;
+            mg_scalar.push(0.25 * x * x - 0.15 * x * y + 0.35 * y * y);
+        }
+    }
+    mg_scalar[0] = f32::NAN;
+    mg_scalar[4 * mg_c + 5] = f32::NAN; // interior NaN tests mask handling
+    let ka = ctx_a
+        .dispatch_manifold_grid_batch(&mg_scalar, mg_r, mg_c, 1, 0, 1.0, 0.5)
+        .unwrap();
+    let kb = ctx_b
+        .dispatch_manifold_grid_batch(&mg_scalar, mg_r, mg_c, 1, 0, 1.0, 0.5)
+        .unwrap();
+    for i in 0..ka.len() {
+        for k in 0..4 {
+            let (va, vb) = (ka[i][k], kb[i][k]);
+            assert_eq!(
+                va.is_nan(),
+                vb.is_nan(),
+                "[{label}] ManifoldGrid op 0 NaN mismatch at {i}[{k}]: {va} vs {vb}"
+            );
+            if va.is_finite() && vb.is_finite() {
+                assert!(
+                    (va - vb).abs() < eps,
+                    "[{label}] ManifoldGrid op 0 mismatch at {i}[{k}]: {va} vs {vb}"
+                );
+            }
+        }
+    }
+    let mut mg_desc: Vec<f32> = Vec::with_capacity(mg_r * mg_c * mg_d);
+    for r in 0..mg_r {
+        for c in 0..mg_c {
+            let rf = r as f32;
+            let cf = c as f32;
+            mg_desc.push(rf * 0.7 + (cf * 0.2).sin());
+            mg_desc.push(cf * 1.1 + (rf * 0.3).cos());
+            mg_desc.push(0.3 * rf * cf);
+        }
+    }
+    mg_desc[0] = f32::NAN;
+    for op in 1..=2u32 {
+        let ra = ctx_a
+            .dispatch_manifold_grid_batch(&mg_desc, mg_r, mg_c, mg_d, op, 1.0, 1.0)
+            .unwrap();
+        let rb = ctx_b
+            .dispatch_manifold_grid_batch(&mg_desc, mg_r, mg_c, mg_d, op, 1.0, 1.0)
+            .unwrap();
+        for i in 0..ra.len() {
+            for k in 0..4 {
+                let (va, vb) = (ra[i][k], rb[i][k]);
+                assert_eq!(
+                    va.is_nan(),
+                    vb.is_nan(),
+                    "[{label}] ManifoldGrid op {op} NaN mismatch at {i}[{k}]: {va} vs {vb}"
+                );
+                assert_eq!(va.is_infinite(), vb.is_infinite());
+                if va.is_finite() && vb.is_finite() {
+                    let tol = eps.max(1e-4 * va.abs().max(vb.abs()));
+                    assert!(
+                        (va - vb).abs() < tol,
+                        "[{label}] ManifoldGrid op {op} mismatch at {i}[{k}]: {va} vs {vb}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 14. StatLatentBatch (0=Gaussian Fisher-Rao, 1=Cauchy Fisher-Rao, 2=Pairwise L2)
+    let n_p = 77usize;
+    let mut pa: Vec<f32> = Vec::with_capacity(n_p * 2);
+    let mut pb: Vec<f32> = Vec::with_capacity(n_p * 2);
+    for i in 0..n_p {
+        let f = i as f32;
+        pa.push((f * 0.13).sin() * 2.0);
+        pa.push(0.2 + (f * 0.07).cos().abs() * 1.8);
+        pb.push((f * 0.19 + 0.4).cos() * 2.5);
+        pb.push(0.3 + (f * 0.11).sin().abs() * 1.5);
+    }
+    pa[1] = 0.0; // invalid sigma -> must yield NaN on all backends
+    for op in 0..=1u32 {
+        let ra = ctx_a
+            .dispatch_stat_latent_batch(&pa, &pb, n_p, n_p, 2, op)
+            .unwrap();
+        let rb = ctx_b
+            .dispatch_stat_latent_batch(&pa, &pb, n_p, n_p, 2, op)
+            .unwrap();
+        for i in 0..n_p {
+            assert_eq!(ra[i].is_nan(), rb[i].is_nan());
+            if ra[i].is_finite() && rb[i].is_finite() {
+                assert!(
+                    (ra[i] - rb[i]).abs() < eps,
+                    "[{label}] StatLatent op {op} mismatch at {i}: {} vs {}",
+                    ra[i],
+                    rb[i]
+                );
+            }
+        }
+    }
+    let (na, nb, dim_pw) = (19usize, 23usize, 17usize);
+    let xa: Vec<f32> = (0..na * dim_pw).map(|i| (i as f32 * 0.17).sin()).collect();
+    let xb: Vec<f32> = (0..nb * dim_pw)
+        .map(|i| (i as f32 * 0.11 + 0.3).cos())
+        .collect();
+    let da = ctx_a
+        .dispatch_stat_latent_batch(&xa, &xb, na, nb, dim_pw, 2)
+        .unwrap();
+    let db = ctx_b
+        .dispatch_stat_latent_batch(&xa, &xb, na, nb, dim_pw, 2)
+        .unwrap();
+    for i in 0..da.len() {
+        assert!(
+            (da[i] - db[i]).abs() < eps,
+            "[{label}] StatLatent pairwise L2 mismatch at {i}: {} vs {}",
+            da[i],
+            db[i]
+        );
+    }
 }
 
 #[test]
-fn test_universal_cpu_fallback_dispatches_all_12_kernels() {
+fn test_universal_cpu_fallback_dispatches_all_14_kernels() {
     let cpu_ctx = UniversalComputeContext::CpuFallback(ComputeDeviceCapabilities::host_cpu());
     assert_eq!(cpu_ctx.backend(), ComputeBackendKind::CpuFallback);
-    assert_contexts_match_all_12_kernels(&cpu_ctx, &cpu_ctx, "CPU self-check");
+    assert_contexts_match_all_14_kernels(&cpu_ctx, &cpu_ctx, "CPU self-check");
 }
 
 #[cfg(feature = "cuda")]
 #[test]
-fn test_cuda_slang_aot_all_12_kernels_and_nvrtc_fallback() {
+fn test_cuda_slang_aot_all_14_kernels_and_nvrtc_fallback() {
     use versorc_math::gpu::universal::cuda::{
         is_cuda_driver_available, is_nvrtc_available, SlangKernelId,
     };
@@ -566,7 +689,7 @@ fn test_cuda_slang_aot_all_12_kernels_and_nvrtc_fallback() {
 
     let cpu_ctx = UniversalComputeContext::CpuFallback(ComputeDeviceCapabilities::host_cpu());
     let cuda_ctx = UniversalComputeContext::init_cuda(0).expect("CUDA init failed");
-    assert_contexts_match_all_12_kernels(&cpu_ctx, &cuda_ctx, "CPU vs CUDA Slang AOT");
+    assert_contexts_match_all_14_kernels(&cpu_ctx, &cuda_ctx, "CPU vs CUDA Slang AOT");
 
     let UniversalComputeContext::Cuda(rt) = &cuda_ctx else {
         unreachable!()
@@ -599,7 +722,7 @@ fn test_cuda_slang_aot_all_12_kernels_and_nvrtc_fallback() {
         assert!((out_gpu[i] - expected).abs() < 1e-5);
     }
 
-    // Verify NVRTC fallback path compiles all 12 Slang CUDA bodies cleanly if libnvrtc is present
+    // Verify NVRTC fallback path compiles all 14 Slang CUDA bodies cleanly if libnvrtc is present
     if is_nvrtc_available() {
         for kernel in [
             SlangKernelId::PgaTransform,
@@ -614,11 +737,13 @@ fn test_cuda_slang_aot_all_12_kernels_and_nvrtc_fallback() {
             SlangKernelId::QuatBatch,
             SlangKernelId::StaBatch,
             SlangKernelId::QuantLatticeBatch,
+            SlangKernelId::ManifoldGridBatch,
+            SlangKernelId::StatLatentBatch,
         ] {
             rt.compile_slang_rtc_kernel(kernel)
                 .unwrap_or_else(|e| panic!("NVRTC fallback failed for {:?}: {}", kernel, e));
         }
-        println!("NVRTC fallback compiled all 12 Slang CUDA kernels cleanly.");
+        println!("NVRTC fallback compiled all 14 Slang CUDA kernels cleanly.");
     } else {
         println!(
             "[INFO] libnvrtc not in default loader search path; skipping NVRTC fallback compile."
@@ -628,15 +753,15 @@ fn test_cuda_slang_aot_all_12_kernels_and_nvrtc_fallback() {
 
 #[cfg(feature = "gpu-universal")]
 #[test]
-fn test_universal_dual_parity_cpu_vulkan_cuda_all_12_kernels() {
+fn test_universal_dual_parity_cpu_vulkan_cuda_all_14_kernels() {
     use versorc_math::gpu::universal::cuda::is_cuda_driver_available;
 
     let cpu_ctx = UniversalComputeContext::CpuFallback(ComputeDeviceCapabilities::host_cpu());
     let vk_ctx = UniversalComputeContext::init_vulkan().expect("Vulkan init failed");
-    assert_contexts_match_all_12_kernels(&cpu_ctx, &vk_ctx, "CPU vs Vulkan Slang AOT");
+    assert_contexts_match_all_14_kernels(&cpu_ctx, &vk_ctx, "CPU vs Vulkan Slang AOT");
 
     if is_cuda_driver_available() {
         let cuda_ctx = UniversalComputeContext::init_cuda(0).expect("CUDA init failed");
-        assert_contexts_match_all_12_kernels(&vk_ctx, &cuda_ctx, "Vulkan .spv vs CUDA .ptx");
+        assert_contexts_match_all_14_kernels(&vk_ctx, &cuda_ctx, "Vulkan .spv vs CUDA .ptx");
     }
 }

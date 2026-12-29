@@ -3,7 +3,9 @@
 // License: Apache-2.0
 // ============================================================================
 
-use versorc_math::manifold_grid::{pullback_metric_2d, ManifoldGrid2D, ManifoldGridError};
+use versorc_math::manifold_grid::{
+    betti0_curve_1d, pullback_metric_2d, ManifoldGrid2D, ManifoldGridError,
+};
 
 #[test]
 fn test_paraboloid_saddle_and_sphere_curvatures() {
@@ -196,4 +198,77 @@ fn test_double_well_gradient_flow_and_basin_segmentation() {
         pullback_metric_2d(&[], 2, 2, 0, 1.0, 1.0).unwrap_err(),
         ManifoldGridError::ZeroDescriptorDim
     );
+}
+
+#[test]
+fn test_persistence_0d_betti0_and_metric_conditioning() {
+    // Double-well 1D-embedded-in-2D grid (1 x 7): wells at col 1 (0.0) and col 5 (1.0), saddle at col 3 (4.0).
+    let vals = vec![5.0, 0.0, 2.0, 4.0, 2.5, 1.0, 6.0];
+    let grid = ManifoldGrid2D::new(1, 7, 1.0, 1.0, vals).unwrap();
+    let sub = grid.persistence_0d_sublevel(4).unwrap();
+    assert_eq!(sub.len(), 2);
+    assert!(sub[0].essential);
+    assert_eq!(sub[0].birth_rc, (0, 1));
+    assert_eq!(sub[0].death_rc, None);
+    assert!((sub[0].lifespan - 6.0).abs() < 1e-12);
+    assert!(!sub[1].essential);
+    assert_eq!(sub[1].birth_rc, (0, 5));
+    assert_eq!(sub[1].death_rc, Some((0, 3)));
+    assert!((sub[1].lifespan - 3.0).abs() < 1e-12);
+
+    // Superlevel peaks at col 0 (5.0) and col 6 (6.0), merging at col 1 (0.0) -> birth=5.0, death=0.0.
+    let sup = grid.persistence_0d_superlevel(4).unwrap();
+    assert_eq!(sup[0].birth_rc, (0, 6));
+    assert!(sup[0].essential);
+    assert_eq!(sup[1].birth_rc, (0, 0));
+    assert_eq!(sup[1].death_rc, Some((0, 1)));
+    assert!((sup[1].lifespan - 5.0).abs() < 1e-12);
+
+    assert_eq!(
+        grid.persistence_0d_sublevel(6).unwrap_err(),
+        ManifoldGridError::InvalidConnectivity { connectivity: 6 }
+    );
+
+    // Unsorted coordinates fed into betti0_curve_1d.
+    let coords = [5.0, 1.0, 3.0, 0.0, 4.0, 2.0, 6.0];
+    let values = [1.0, 0.0, 4.0, 5.0, 2.5, 2.0, 6.0];
+    let b0 = betti0_curve_1d(&coords, &values, &[-1.0, 0.5, 2.0, 3.0, 4.0, 7.0]).unwrap();
+    assert_eq!(b0, vec![0, 1, 2, 2, 1, 1]);
+
+    // NaN-masked 2D grid with 8-connectivity merges diagonal wells immediately.
+    let diag = vec![0.0, 9.0, 9.0, 0.5];
+    let g_diag = ManifoldGrid2D::new(2, 2, 1.0, 1.0, diag).unwrap();
+    let p4 = g_diag.persistence_0d_sublevel(4).unwrap();
+    let p8 = g_diag.persistence_0d_sublevel(8).unwrap();
+    assert!((p4[1].death - 9.0).abs() < 1e-12);
+    assert_eq!(p8.len(), 1); // diagonal cells connect immediately at birth 0.5
+
+    // Conditioning & regularized inverse on a rank-deficient 1D-ridge embedding x(r, c) = [r + c, 2*(r + c)].
+    let (rows, cols, dim) = (3usize, 3usize, 2usize);
+    let mut desc = Vec::with_capacity(rows * cols * dim);
+    for r in 0..rows {
+        for c in 0..cols {
+            let t = (r + c) as f64;
+            desc.push(t);
+            desc.push(2.0 * t);
+        }
+    }
+    let pm = pullback_metric_2d(&desc, rows, cols, dim, 1.0, 1.0).unwrap();
+    let cond = pm.condition_numbers();
+    assert!((cond.lambda_max[4] - 10.0).abs() < 1e-12);
+    assert!(cond.lambda_min[4] < 1e-12);
+    assert!(cond.condition_number[4].is_infinite());
+
+    assert_eq!(
+        pm.regularized_inverse(0.0).unwrap_err(),
+        ManifoldGridError::InvalidRegularization
+    );
+    let inv = pm.regularized_inverse(1e-2).unwrap();
+    // Verify (g + reg*I) * inv = I at center cell (4).
+    let (a, b, d) = (pm.g_rr[4] + 1e-2, pm.g_rc[4], pm.g_cc[4] + 1e-2);
+    let (ia, ib, id) = (inv.g_rr[4], inv.g_rc[4], inv.g_cc[4]);
+    assert!((a * ia + b * ib - 1.0).abs() < 1e-12);
+    assert!((a * ib + b * id).abs() < 1e-12);
+    assert!((b * ia + d * ib).abs() < 1e-12);
+    assert!((b * ib + d * id - 1.0).abs() < 1e-12);
 }

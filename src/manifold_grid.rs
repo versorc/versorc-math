@@ -28,6 +28,12 @@ pub enum ManifoldGridError {
     ZeroDescriptorDim,
     /// Seed coordinate `(r, c)` lies outside grid bounds.
     OutOfBounds { r: usize, c: usize },
+    /// Grid connectivity must be 4 or 8.
+    InvalidConnectivity { connectivity: u8 },
+    /// Regularization ridge parameter must be finite and strictly positive.
+    InvalidRegularization,
+    /// Input coordinates, values, or thresholds contain non-finite (`NaN`/`Inf`) entries.
+    NonFiniteInput,
 }
 
 impl fmt::Display for ManifoldGridError {
@@ -40,6 +46,13 @@ impl fmt::Display for ManifoldGridError {
             Self::InvalidSpacing => write!(f, "grid spacing dr and dc must be finite and > 0"),
             Self::ZeroDescriptorDim => write!(f, "descriptor dimension must be non-zero"),
             Self::OutOfBounds { r, c } => write!(f, "grid index ({r}, {c}) is out of bounds"),
+            Self::InvalidConnectivity { connectivity } => {
+                write!(f, "invalid connectivity {connectivity} (expected 4 or 8)")
+            }
+            Self::InvalidRegularization => {
+                write!(f, "regularization parameter must be finite and > 0")
+            }
+            Self::NonFiniteInput => write!(f, "input contains non-finite value (NaN or Inf)"),
         }
     }
 }
@@ -105,6 +118,28 @@ pub struct GridCurvature2D {
     pub mean_h: Vec<f64>,
 }
 
+/// Spectral conditioning fields derived from a symmetric 2x2 pullback metric tensor `g_ij`.
+#[derive(Debug, Clone)]
+pub struct MetricConditioning2D {
+    pub rows: usize,
+    pub cols: usize,
+    pub lambda_min: Vec<f64>,
+    pub lambda_max: Vec<f64>,
+    /// Condition number `lambda_max / lambda_min` (`+inf` on rank-deficient cells, `NaN` where undefined or zero).
+    pub condition_number: Vec<f64>,
+}
+
+/// Exact Elder-rule 0D persistence pair on a NaN-masked 2D grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PersistencePair0D {
+    pub birth: f64,
+    pub death: f64,
+    pub lifespan: f64,
+    pub birth_rc: (usize, usize),
+    pub death_rc: Option<(usize, usize)>,
+    pub essential: bool,
+}
+
 /// Induced 2x2 symmetric pullback metric tensor `g_ij = d_i x . d_j x` across a `(rows, cols, D)` grid.
 #[derive(Debug, Clone)]
 pub struct PullbackMetric2D {
@@ -115,6 +150,90 @@ pub struct PullbackMetric2D {
     pub g_cc: Vec<f64>,
     /// Riemannian area element `sqrt(max(g_rr * g_cc - g_rc^2, 0))` (`NaN` where metric is undefined).
     pub area_element: Vec<f64>,
+}
+
+impl PullbackMetric2D {
+    /// Computes closed-form eigenvalues `(lambda_min, lambda_max)` and spectral condition number
+    /// `cond(g) = lambda_max / lambda_min` at every cell without catastrophic cancellation.
+    pub fn condition_numbers(&self) -> MetricConditioning2D {
+        let n = self.rows * self.cols;
+        let mut lambda_min = vec![f64::NAN; n];
+        let mut lambda_max = vec![f64::NAN; n];
+        let mut condition_number = vec![f64::NAN; n];
+        for k in 0..n {
+            let a = self.g_rr[k];
+            let b = self.g_rc[k];
+            let d = self.g_cc[k];
+            if !a.is_finite() || !b.is_finite() || !d.is_finite() {
+                continue;
+            }
+            let half_tr = 0.5 * (a + d);
+            let half_diff = 0.5 * (a - d);
+            let rad = half_diff.hypot(b);
+            let lmax = (half_tr + rad).max(0.0);
+            let lmin = (half_tr - rad).max(0.0);
+            lambda_max[k] = lmax;
+            lambda_min[k] = lmin;
+            if lmax > 0.0 {
+                let tol = 1e-14 * lmax;
+                condition_number[k] = if lmin <= tol {
+                    f64::INFINITY
+                } else {
+                    lmax / lmin
+                };
+            }
+        }
+        MetricConditioning2D {
+            rows: self.rows,
+            cols: self.cols,
+            lambda_min,
+            lambda_max,
+            condition_number,
+        }
+    }
+
+    /// Computes the explicitly ridge-regularized inverse metric `(g + reg * I)^{-1}` at each
+    /// finite cell so rank-deficient directions are never inverted silently.
+    pub fn regularized_inverse(&self, reg: f64) -> Result<Self, ManifoldGridError> {
+        if !reg.is_finite() || reg <= 0.0 {
+            return Err(ManifoldGridError::InvalidRegularization);
+        }
+        let n = self.rows * self.cols;
+        let mut inv_rr = vec![f64::NAN; n];
+        let mut inv_rc = vec![f64::NAN; n];
+        let mut inv_cc = vec![f64::NAN; n];
+        let mut inv_area = vec![f64::NAN; n];
+        for k in 0..n {
+            let a = self.g_rr[k];
+            let b = self.g_rc[k];
+            let d = self.g_cc[k];
+            if !a.is_finite() || !b.is_finite() || !d.is_finite() {
+                continue;
+            }
+            let ar = a + reg;
+            let dr = d + reg;
+            let det = ar * dr - b * b;
+            if !det.is_finite() || det <= 0.0 {
+                continue;
+            }
+            let inv_det = 1.0 / det;
+            let ir = dr * inv_det;
+            let ib = -b * inv_det;
+            let ic = ar * inv_det;
+            inv_rr[k] = ir;
+            inv_rc[k] = ib;
+            inv_cc[k] = ic;
+            inv_area[k] = (ir * ic - ib * ib).max(0.0).sqrt();
+        }
+        Ok(Self {
+            rows: self.rows,
+            cols: self.cols,
+            g_rr: inv_rr,
+            g_rc: inv_rc,
+            g_cc: inv_cc,
+            area_element: inv_area,
+        })
+    }
 }
 
 /// Result of steepest-descent basin-of-attraction segmentation on a scalar 2D grid.
@@ -460,6 +579,228 @@ impl ManifoldGrid2D {
             sinks,
         }
     }
+
+    /// Exact Elder-rule 0D sublevel persistent homology on the NaN-masked 2D grid.
+    /// Supports 4-connectivity or 8-connectivity. Pairs are sorted descending by `lifespan`;
+    /// the essential global minimum has `death_rc = None` and `death` equal to max finite value.
+    pub fn persistence_0d_sublevel(
+        &self,
+        connectivity: u8,
+    ) -> Result<Vec<PersistencePair0D>, ManifoldGridError> {
+        self.persistence_0d_impl(connectivity, false)
+    }
+
+    /// Exact Elder-rule 0D superlevel persistent homology (peaks/ridges merging down through saddles).
+    /// Reported `birth` and `death` stay in the original field scale (`birth >= death`).
+    pub fn persistence_0d_superlevel(
+        &self,
+        connectivity: u8,
+    ) -> Result<Vec<PersistencePair0D>, ManifoldGridError> {
+        self.persistence_0d_impl(connectivity, true)
+    }
+
+    fn persistence_0d_impl(
+        &self,
+        connectivity: u8,
+        superlevel: bool,
+    ) -> Result<Vec<PersistencePair0D>, ManifoldGridError> {
+        if connectivity != 4 && connectivity != 8 {
+            return Err(ManifoldGridError::InvalidConnectivity { connectivity });
+        }
+        let n = self.rows * self.cols;
+        let mut order: Vec<(f64, usize, usize)> = Vec::with_capacity(n);
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let raw = self.values[self.idx(r, c)];
+                if raw.is_finite() {
+                    let key = if superlevel { -raw } else { raw };
+                    order.push((key, r, c));
+                }
+            }
+        }
+        if order.is_empty() {
+            return Ok(Vec::new());
+        }
+        order.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+
+        let mut parent = vec![usize::MAX; n];
+        let mut birth_key = vec![0.0f64; n];
+        let mut birth_node = vec![0usize; n];
+        let mut active = vec![false; n];
+
+        let find = |parent: &mut [usize], mut x: usize| -> usize {
+            let mut root = x;
+            while parent[root] != root {
+                root = parent[root];
+            }
+            while parent[x] != root {
+                let next = parent[x];
+                parent[x] = root;
+                x = next;
+            }
+            root
+        };
+
+        let offsets_4: &[(isize, isize)] = &[(-1, 0), (1, 0), (0, -1), (0, 1)];
+        let offsets_8: &[(isize, isize)] = &[
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 1),
+        ];
+        let offsets = if connectivity == 4 {
+            offsets_4
+        } else {
+            offsets_8
+        };
+
+        let mut pairs: Vec<PersistencePair0D> = Vec::new();
+        let mut neighbor_roots: Vec<usize> = Vec::with_capacity(8);
+
+        for &(val, r, c) in &order {
+            let u = self.idx(r, c);
+            parent[u] = u;
+            birth_key[u] = val;
+            birth_node[u] = u;
+            active[u] = true;
+
+            neighbor_roots.clear();
+            for &(dr_i, dc_i) in offsets {
+                let nr = r as isize + dr_i;
+                let nc = c as isize + dc_i;
+                if nr < 0 || nc < 0 || (nr as usize) >= self.rows || (nc as usize) >= self.cols {
+                    continue;
+                }
+                let v = self.idx(nr as usize, nc as usize);
+                if active[v] {
+                    let rv = find(&mut parent, v);
+                    if !neighbor_roots.contains(&rv) {
+                        neighbor_roots.push(rv);
+                    }
+                }
+            }
+            if neighbor_roots.is_empty() {
+                continue;
+            }
+
+            neighbor_roots.sort_by(|&a, &b| {
+                birth_key[a]
+                    .total_cmp(&birth_key[b])
+                    .then_with(|| birth_node[a].cmp(&birth_node[b]))
+            });
+            let survivor = neighbor_roots[0];
+            parent[u] = survivor;
+            for &other in &neighbor_roots[1..] {
+                let b_key = birth_key[other];
+                let lifespan = val - b_key;
+                if lifespan > 0.0 {
+                    let orig = birth_node[other];
+                    let birth_out = if superlevel { -b_key } else { b_key };
+                    let death_out = if superlevel { -val } else { val };
+                    pairs.push(PersistencePair0D {
+                        birth: birth_out,
+                        death: death_out,
+                        lifespan,
+                        birth_rc: (orig / self.cols, orig % self.cols),
+                        death_rc: Some((r, c)),
+                        essential: false,
+                    });
+                }
+                parent[other] = survivor;
+            }
+        }
+
+        let mut global_root: Option<usize> = None;
+        for &(_, r, c) in &order {
+            let rv = find(&mut parent, self.idx(r, c));
+            global_root = match global_root {
+                None => Some(rv),
+                Some(best) => {
+                    let cmp = birth_key[rv]
+                        .total_cmp(&birth_key[best])
+                        .then_with(|| birth_node[rv].cmp(&birth_node[best]));
+                    if cmp.is_lt() {
+                        Some(rv)
+                    } else {
+                        Some(best)
+                    }
+                }
+            };
+        }
+        if let Some(rt) = global_root {
+            let max_key = order.last().unwrap().0;
+            let b_key = birth_key[rt];
+            let orig = birth_node[rt];
+            let birth_out = if superlevel { -b_key } else { b_key };
+            let death_out = if superlevel { -max_key } else { max_key };
+            pairs.push(PersistencePair0D {
+                birth: birth_out,
+                death: death_out,
+                lifespan: max_key - b_key,
+                birth_rc: (orig / self.cols, orig % self.cols),
+                death_rc: None,
+                essential: true,
+            });
+        }
+
+        pairs.sort_by(|a, b| {
+            b.lifespan
+                .total_cmp(&a.lifespan)
+                .then_with(|| b.essential.cmp(&a.essential))
+                .then_with(|| a.birth_rc.cmp(&b.birth_rc))
+        });
+        Ok(pairs)
+    }
+}
+
+/// Computes the exact 1D sublevel Betti-0 curve (`beta_0(t)`) across `thresholds` after sorting
+/// finite `(coords[i], values[i])` samples by coordinate. Counts contiguous connected intervals
+/// satisfying `values <= t` at each threshold.
+pub fn betti0_curve_1d(
+    coords: &[f64],
+    values: &[f64],
+    thresholds: &[f64],
+) -> Result<Vec<usize>, ManifoldGridError> {
+    if coords.len() != values.len() {
+        return Err(ManifoldGridError::LengthMismatch {
+            expected: coords.len(),
+            got: values.len(),
+        });
+    }
+    if coords.iter().any(|x| !x.is_finite())
+        || values.iter().any(|x| !x.is_finite())
+        || thresholds.iter().any(|x| !x.is_finite())
+    {
+        return Err(ManifoldGridError::NonFiniteInput);
+    }
+    let mut pts: Vec<(f64, f64)> = coords.iter().copied().zip(values.iter().copied()).collect();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+
+    let mut out = Vec::with_capacity(thresholds.len());
+    for &t in thresholds {
+        let mut count = 0usize;
+        let mut in_seg = false;
+        for &(_, v) in &pts {
+            if v <= t {
+                if !in_seg {
+                    count += 1;
+                    in_seg = true;
+                }
+            } else {
+                in_seg = false;
+            }
+        }
+        out.push(count);
+    }
+    Ok(out)
 }
 
 /// Computes the induced 2x2 pullback metric `g_ij = d_i x . d_j x` across a contiguous

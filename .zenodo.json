@@ -1,6 +1,6 @@
 {
-  "title": "versorc-math: Clifford Geometric Algebra & Versor Quantization Engine",
-  "description": "A SIMD-accelerated Clifford Geometric Algebra library and Dyadic Versor quantization engine in Rust and Python with zero mandatory runtime dependencies, supporting Cl(3,0), Cl(2,0), 3D PGA Cl*(3,0,1), 3D CGA Cl(4,1), 4D Spacetime Algebra Cl(1,3) with Lounesto spinor classification, Gosset E8 lattice closest-vector decoding, TurboQuant 3-bit isotropic versor rotations, and single-source Slang AOT GPU backends (Vulkan SPIR-V, CUDA PTX/NVRTC) with CPU fallback.",
+  "title": "versorc-math: Clifford Geometric Algebra, Statistical Manifolds, and Slang AOT Versor Engine",
+  "description": "Pure-Rust and Python engine with zero mandatory runtime dependencies providing Clifford Geometric Algebra (Cl(3,0), Cl(2,0), 3D PGA Cl*(3,0,1), 3D CGA Cl(4,1), 4D STA Cl(1,3)), 64-byte DOP versor kernels (VrcLine64, VrcBlock64, VrcQuire64 448-bit super-accumulator), branchless Cl3Rotor and CgaSphere64, O(N) BCSR Niklasson SP2 spectral purification, Gosset E8/A3 lattices and TurboQuant codecs, information-geometric statistical manifolds (Fisher-Rao Gaussian/Cauchy/Exponential/Diag), NaN-masked 2D curvature and pullback metric conditioning with Elder-rule 0D persistent homology, latent-space geometry diagnostics (Jacobi/RSVD effective rank, unbiased HSIC_1 CKA, Bures-Wasserstein, TwoNN), generic workflows with the versorc-math CLI, and 14 single-source Slang AOT GPU kernels (Vulkan SPIR-V 1.3, CUDA PTX/NVRTC, CPU SIMD fallback).",
   "creators": [
     {
       "name": "The VersorC Project Contributors"
@@ -16,9 +16,15 @@
     "conformal geometric algebra",
     "spacetime algebra",
     "spinors",
+    "information geometry",
+    "statistical manifolds",
+    "persistent homology",
+    "representation geometry",
     "quantization",
     "hadamard transform",
     "e8 lattice",
+    "spectral purification",
+    "data-oriented design",
     "rust",
     "python",
     "vulkan",

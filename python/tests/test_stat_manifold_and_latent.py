@@ -413,6 +413,39 @@ class TestStatManifoldAndLatentBindings(unittest.TestCase):
         self.assertGreater(res["effective_rank"], 1.0)
         self.assertIs(vm.QuirePrecisionError, QuirePrecisionError)
 
+    def test_topology_conditioning_and_stat_latent_self_alias(self):
+        vals = [[5.0, 0.0, 2.0, 4.0, 2.5, 1.0, 6.0]]
+        grid = mg.ManifoldGrid2D(vals, dr=1.0, dc=1.0)
+        sub = grid.persistence_0d_sublevel(connectivity=4)
+        sup = grid.persistence_0d_superlevel(connectivity=4)
+        self.assertEqual(len(sub), 2)
+        self.assertTrue(sub[0]["essential"])
+        self.assertEqual(sub[1]["death_rc"], (0, 3))
+        self.assertEqual(sup[0]["birth_rc"], (0, 6))
+        self.assertEqual(
+            mg.betti0_curve_1d(
+                [5.0, 1.0, 3.0, 0.0, 4.0, 2.0, 6.0],
+                [1.0, 0.0, 4.0, 5.0, 2.5, 2.0, 6.0],
+                [-1.0, 0.5, 2.0, 3.0, 4.0, 7.0],
+            ),
+            [0, 1, 2, 2, 1, 1],
+        )
+        desc = [[[float(r + c), float(2 * (r + c))] for c in range(3)] for r in range(3)]
+        pb = mg.pullback_metric_2d(desc, include_conditioning=True, inverse_reg=1e-2)
+        self.assertTrue(math.isinf(pb["condition_number"][1, 1]))
+        self.assertIn("inv_g_rr", pb)
+
+        # Self-aliasing read-only inputs must never deadlock on CPU or GPU backends.
+        x = [float((i * 17) % 13) * 0.25 for i in range(16 * 8)]
+        for mode in ("cpu", "auto"):
+            ctx = vm.UniversalComputeContext.init(mode, warn_on_fallback=False)
+            bx = ctx.upload(x)
+            bo = ctx.alloc(16 * 16)
+            ctx.dispatch_stat_latent_batch_device(bx, bx, bo, 16, 16, 8, 2, True)
+            out = bo.download().tolist()
+            self.assertEqual(len(out), 256)
+            self.assertAlmostEqual(out[0], 0.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

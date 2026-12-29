@@ -45,6 +45,7 @@ from . import ganja
 from . import latent_geometry
 from . import manifold_grid
 from . import stat_manifold
+from . import workflows
 from .catalog import catalog
 
 
@@ -98,6 +99,7 @@ __all__ = [
     "stat_manifold",
     "manifold_grid",
     "latent_geometry",
+    "workflows",
     "catalog",
     "audit",
 ]

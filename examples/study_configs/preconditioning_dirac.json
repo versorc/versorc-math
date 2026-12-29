@@ -1,0 +1,14 @@
+{
+  "study": "distribution_preconditioning",
+  "input": {
+    "format": "synthetic",
+    "distribution": "dirac",
+    "n_samples": 16,
+    "dim": 768
+  },
+  "options": {
+    "methods": ["raw", "hd1", "hd2", "hd3", "hd3_perm"],
+    "seeds": [42, 137, 271, 389, 503],
+    "latency_reps": 100
+  }
+}

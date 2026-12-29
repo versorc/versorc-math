@@ -1,0 +1,24 @@
+{
+  "study": "field_topology_analysis",
+  "input": {
+    "format": "npz",
+    "path": "fields_grid.npz",
+    "fields_key": "fields_mrc",
+    "baseline_key": "baseline_rc",
+    "alt_baseline_key": "alt_baseline_rc",
+    "reference_key": "reference_rc",
+    "reference_mask_key": "reference_mask_rc",
+    "field_names": ["field_a", "field_b", "field_c"]
+  },
+  "options": {
+    "dr": 1.0,
+    "dc": 1.0,
+    "strict_equal_coverage": true,
+    "checkerboard_split": true,
+    "pca_whiten_threshold": 0.7,
+    "pca_components": 2,
+    "second_diff_filters": true,
+    "persistence_connectivity": 4,
+    "backend": "auto"
+  }
+}

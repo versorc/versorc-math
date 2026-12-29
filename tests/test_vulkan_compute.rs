@@ -12,6 +12,12 @@ fn test_vulkan_spirv_shaders_integrity() {
         ("CGA_TRANSFORM_SPV", CGA_TRANSFORM_SPV),
         ("GA_CL3_BATCH_SPV", GA_CL3_BATCH_SPV),
         ("POINCARE_MOBIUS_BATCH_SPV", POINCARE_MOBIUS_BATCH_SPV),
+        ("CL2_BATCH_SPV", CL2_BATCH_SPV),
+        ("QUAT_BATCH_SPV", QUAT_BATCH_SPV),
+        ("STA_BATCH_SPV", STA_BATCH_SPV),
+        ("QUANT_LATTICE_BATCH_SPV", QUANT_LATTICE_BATCH_SPV),
+        ("MANIFOLD_GRID_BATCH_SPV", MANIFOLD_GRID_BATCH_SPV),
+        ("STAT_LATENT_BATCH_SPV", STAT_LATENT_BATCH_SPV),
     ];
 
     for &(name, spv) in shaders {
@@ -52,6 +58,14 @@ fn test_vulkan_push_constants_layouts() {
     let add_pc = VecAddPushConstants::new(1024);
     assert_eq!(add_pc.num_elements, 1024);
     assert_eq!(std::mem::size_of::<VecAddPushConstants>(), 16);
+
+    let mg_pc = ManifoldGridBatchPushConstants::new(8, 8, 3, 2, 1.0, 1.0);
+    assert_eq!(mg_pc.rows, 8);
+    assert_eq!(std::mem::size_of::<ManifoldGridBatchPushConstants>(), 32);
+
+    let sl_pc = StatLatentBatchPushConstants::new(16, 16, 8, 2);
+    assert_eq!(sl_pc.dim, 8);
+    assert_eq!(std::mem::size_of::<StatLatentBatchPushConstants>(), 16);
 }
 
 #[cfg(feature = "vulkan")]

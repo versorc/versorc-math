@@ -8,17 +8,20 @@ pub mod universal;
 
 pub use shaders::{
     CgaTransformPushConstants, Cl2BatchPushConstants, GaCl3BatchPushConstants,
-    PgaTransformPushConstants, PoincareBatchPushConstants, QuantLatticeBatchPushConstants,
-    QuatBatchPushConstants, RmsNormPushConstants, RopePushConstants, SiluMulPushConstants,
-    StaBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX,
-    CGA_TRANSFORM_SPV, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU,
-    GA_CL3_BATCH_PTX, GA_CL3_BATCH_SPV, PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX,
-    PGA_TRANSFORM_SPV, POINCARE_MOBIUS_BATCH_CUDA_CU, POINCARE_MOBIUS_BATCH_PTX,
-    POINCARE_MOBIUS_BATCH_SPV, QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX,
-    QUANT_LATTICE_BATCH_SPV, QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, QUAT_BATCH_SPV, RMSNORM_CUDA_CU,
-    RMSNORM_PTX, RMSNORM_SPV, ROPE_CUDA_CU, ROPE_PTX, ROPE_SPV, SILU_MUL_CUDA_CU, SILU_MUL_PTX,
-    SILU_MUL_SPV, SLANG_CUDA_PRELUDE_CUH, STA_BATCH_CUDA_CU, STA_BATCH_PTX, STA_BATCH_SPV,
-    VEC_ADD_CUDA_CU, VEC_ADD_PTX, VEC_ADD_SPV,
+    ManifoldGridBatchPushConstants, PgaTransformPushConstants, PoincareBatchPushConstants,
+    QuantLatticeBatchPushConstants, QuatBatchPushConstants, RmsNormPushConstants,
+    RopePushConstants, SiluMulPushConstants, StaBatchPushConstants, StatLatentBatchPushConstants,
+    VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX, CGA_TRANSFORM_SPV,
+    CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU, GA_CL3_BATCH_PTX,
+    GA_CL3_BATCH_SPV, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
+    MANIFOLD_GRID_BATCH_SPV, PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, PGA_TRANSFORM_SPV,
+    POINCARE_MOBIUS_BATCH_CUDA_CU, POINCARE_MOBIUS_BATCH_PTX, POINCARE_MOBIUS_BATCH_SPV,
+    QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX, QUANT_LATTICE_BATCH_SPV,
+    QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, QUAT_BATCH_SPV, RMSNORM_CUDA_CU, RMSNORM_PTX, RMSNORM_SPV,
+    ROPE_CUDA_CU, ROPE_PTX, ROPE_SPV, SILU_MUL_CUDA_CU, SILU_MUL_PTX, SILU_MUL_SPV,
+    SLANG_CUDA_PRELUDE_CUH, STAT_LATENT_BATCH_CUDA_CU, STAT_LATENT_BATCH_PTX,
+    STAT_LATENT_BATCH_SPV, STA_BATCH_CUDA_CU, STA_BATCH_PTX, STA_BATCH_SPV, VEC_ADD_CUDA_CU,
+    VEC_ADD_PTX, VEC_ADD_SPV,
 };
 pub use universal::*;
 
@@ -660,6 +663,351 @@ pub(crate) mod common {
         }
         Ok(())
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn validate_manifold_grid_batch(
+        input: &[f32],
+        rows: usize,
+        cols: usize,
+        dim: usize,
+        op_code: u32,
+        dr: f32,
+        dc: f32,
+        out: &[[f32; 4]],
+    ) -> Result<(u32, u32, u32, u32), String> {
+        if op_code > 2 {
+            return Err(format!(
+                "Invalid manifold_grid_batch op_code {} (expected 0..=2)",
+                op_code
+            ));
+        }
+        if !dr.is_finite() || !dc.is_finite() || dr <= 0.0 || dc <= 0.0 {
+            return Err("Grid spacing dr and dc must be finite and > 0".to_string());
+        }
+        let eff_dim = if op_code == 0 { 1usize } else { dim };
+        if eff_dim == 0 {
+            return Err("Descriptor dim must be > 0".to_string());
+        }
+        let total = rows
+            .checked_mul(cols)
+            .ok_or_else(|| "Grid cell count overflow".to_string())?;
+        let need_in = total
+            .checked_mul(eff_dim)
+            .ok_or_else(|| "Grid input size overflow".to_string())?;
+        if input.len() != need_in {
+            return Err(format!(
+                "manifold_grid_batch input length mismatch (expected {}, got {})",
+                need_in,
+                input.len()
+            ));
+        }
+        if out.len() != total {
+            return Err(format!(
+                "manifold_grid_batch output length mismatch (expected {}, got {})",
+                total,
+                out.len()
+            ));
+        }
+        Ok((
+            checked_u32(rows, "rows")?,
+            checked_u32(cols, "cols")?,
+            checked_u32(eff_dim, "dim")?,
+            checked_u32(total, "rows*cols")?,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cpu_manifold_grid_batch_into(
+        input: &[f32],
+        rows: usize,
+        cols: usize,
+        dim: usize,
+        op_code: u32,
+        dr: f32,
+        dc: f32,
+        out: &mut [[f32; 4]],
+    ) -> Result<(), String> {
+        let (_, _, eff_dim_u32, total) =
+            validate_manifold_grid_batch(input, rows, cols, dim, op_code, dr, dc, out)?;
+        if total == 0 {
+            return Ok(());
+        }
+        let eff_dim = eff_dim_u32 as usize;
+        let inv_dr = 1.0f32 / dr;
+        let inv_dc = 1.0f32 / dc;
+        let inv_dr2 = inv_dr * inv_dr;
+        let inv_dc2 = inv_dc * inv_dc;
+        let inv_4drdc = 0.25f32 * inv_dr * inv_dc;
+
+        let get_s = |r: isize, c: isize| -> Option<f32> {
+            if r < 0 || c < 0 || (r as usize) >= rows || (c as usize) >= cols {
+                return None;
+            }
+            let v = input[(r as usize) * cols + (c as usize)];
+            v.is_finite().then_some(v)
+        };
+        let get_cell = |r: isize, c: isize| -> Option<&[f32]> {
+            if r < 0 || c < 0 || (r as usize) >= rows || (c as usize) >= cols {
+                return None;
+            }
+            let base = ((r as usize) * cols + (c as usize)) * eff_dim;
+            let s = &input[base..base + eff_dim];
+            s.iter().all(|v| v.is_finite()).then_some(s)
+        };
+
+        for r in 0..rows {
+            let ri = r as isize;
+            for c in 0..cols {
+                let ci = c as isize;
+                let idx = r * cols + c;
+                if op_code == 0 {
+                    let Some(center) = get_s(ri, ci) else {
+                        out[idx] = [f32::NAN, f32::NAN, f32::NAN, 0.0];
+                        continue;
+                    };
+                    let (d_r, d_rr, central_r) = match (get_s(ri - 1, ci), get_s(ri + 1, ci)) {
+                        (Some(rm), Some(rp)) => (
+                            0.5 * (rp - rm) * inv_dr,
+                            (rp - 2.0 * center + rm) * inv_dr2,
+                            true,
+                        ),
+                        (None, Some(rp)) => ((rp - center) * inv_dr, f32::NAN, false),
+                        (Some(rm), None) => ((center - rm) * inv_dr, f32::NAN, false),
+                        (None, None) => (f32::NAN, f32::NAN, false),
+                    };
+                    let (d_c, d_cc, central_c) = match (get_s(ri, ci - 1), get_s(ri, ci + 1)) {
+                        (Some(cm), Some(cp)) => (
+                            0.5 * (cp - cm) * inv_dc,
+                            (cp - 2.0 * center + cm) * inv_dc2,
+                            true,
+                        ),
+                        (None, Some(cp)) => ((cp - center) * inv_dc, f32::NAN, false),
+                        (Some(cm), None) => ((center - cm) * inv_dc, f32::NAN, false),
+                        (None, None) => (f32::NAN, f32::NAN, false),
+                    };
+                    let d_rc = match (
+                        get_s(ri + 1, ci + 1),
+                        get_s(ri + 1, ci - 1),
+                        get_s(ri - 1, ci + 1),
+                        get_s(ri - 1, ci - 1),
+                    ) {
+                        (Some(pp), Some(pm), Some(mp), Some(mm)) => (pp - pm - mp + mm) * inv_4drdc,
+                        _ => f32::NAN,
+                    };
+                    let grad_norm = if d_r.is_finite() && d_c.is_finite() {
+                        (d_r * d_r + d_c * d_c).sqrt()
+                    } else {
+                        f32::NAN
+                    };
+                    let (gk, mh) = if d_r.is_finite()
+                        && d_c.is_finite()
+                        && d_rr.is_finite()
+                        && d_rc.is_finite()
+                        && d_cc.is_finite()
+                    {
+                        let pr2 = d_r * d_r;
+                        let pc2 = d_c * d_c;
+                        let det_i = 1.0 + pr2 + pc2;
+                        let k_val = (d_rr * d_cc - d_rc * d_rc) / (det_i * det_i);
+                        let h_val = ((1.0 + pr2) * d_cc - 2.0 * d_r * d_c * d_rc
+                            + (1.0 + pc2) * d_rr)
+                            / (2.0 * det_i * det_i.sqrt());
+                        (k_val, h_val)
+                    } else {
+                        (f32::NAN, f32::NAN)
+                    };
+                    out[idx] = [
+                        gk,
+                        mh,
+                        grad_norm,
+                        if central_r && central_c { 1.0 } else { 0.0 },
+                    ];
+                } else {
+                    let Some(center) = get_cell(ri, ci) else {
+                        out[idx] = [f32::NAN; 4];
+                        continue;
+                    };
+                    let rm = get_cell(ri - 1, ci);
+                    let rp = get_cell(ri + 1, ci);
+                    let cm = get_cell(ri, ci - 1);
+                    let cp = get_cell(ri, ci + 1);
+                    if (rm.is_none() && rp.is_none()) || (cm.is_none() && cp.is_none()) {
+                        out[idx] = [f32::NAN; 4];
+                        continue;
+                    }
+                    let mut grr = 0.0f32;
+                    let mut grc = 0.0f32;
+                    let mut gcc = 0.0f32;
+                    for d in 0..eff_dim {
+                        let dxr = match (rm, rp) {
+                            (Some(a), Some(b)) => 0.5 * (b[d] - a[d]) * inv_dr,
+                            (None, Some(b)) => (b[d] - center[d]) * inv_dr,
+                            (Some(a), None) => (center[d] - a[d]) * inv_dr,
+                            (None, None) => unreachable!(),
+                        };
+                        let dxc = match (cm, cp) {
+                            (Some(a), Some(b)) => 0.5 * (b[d] - a[d]) * inv_dc,
+                            (None, Some(b)) => (b[d] - center[d]) * inv_dc,
+                            (Some(a), None) => (center[d] - a[d]) * inv_dc,
+                            (None, None) => unreachable!(),
+                        };
+                        grr += dxr * dxr;
+                        grc += dxr * dxc;
+                        gcc += dxc * dxc;
+                    }
+                    let area = (grr * gcc - grc * grc).max(0.0).sqrt();
+                    if op_code == 1 {
+                        out[idx] = [grr, grc, gcc, area];
+                    } else {
+                        let half_tr = 0.5 * (grr + gcc);
+                        let half_diff = 0.5 * (grr - gcc);
+                        let rad = half_diff.hypot(grc);
+                        let lmax = (half_tr + rad).max(0.0);
+                        let lmin = (half_tr - rad).max(0.0);
+                        let cond = if lmax > 0.0 {
+                            if lmin <= 1e-6 * lmax {
+                                f32::INFINITY
+                            } else {
+                                lmax / lmin
+                            }
+                        } else {
+                            f32::NAN
+                        };
+                        out[idx] = [area, lmin, lmax, cond];
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_stat_latent_batch(
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        dim: usize,
+        op_code: u32,
+        out: &[f32],
+    ) -> Result<(u32, u32, u32, u32), String> {
+        if op_code > 2 {
+            return Err(format!(
+                "Invalid stat_latent_batch op_code {} (expected 0..=2)",
+                op_code
+            ));
+        }
+        let (need_a, need_b, need_out, eff_dim) = if op_code == 2 {
+            if dim == 0 {
+                return Err("dim must be > 0 for pairwise Euclidean distance".to_string());
+            }
+            (
+                n_a.checked_mul(dim)
+                    .ok_or_else(|| "a size overflow".to_string())?,
+                n_b.checked_mul(dim)
+                    .ok_or_else(|| "b size overflow".to_string())?,
+                n_a.checked_mul(n_b)
+                    .ok_or_else(|| "output size overflow".to_string())?,
+                dim,
+            )
+        } else {
+            let pair_len = n_a
+                .checked_mul(2)
+                .ok_or_else(|| "pair input overflow".to_string())?;
+            (pair_len, pair_len, n_a, 2)
+        };
+        if a.len() != need_a || b.len() != need_b || out.len() != need_out {
+            return Err(format!(
+                "stat_latent_batch shape mismatch (a={} vs {}, b={} vs {}, out={} vs {})",
+                a.len(),
+                need_a,
+                b.len(),
+                need_b,
+                out.len(),
+                need_out
+            ));
+        }
+        Ok((
+            checked_u32(n_a, "n_a")?,
+            checked_u32(n_b, "n_b")?,
+            checked_u32(eff_dim, "dim")?,
+            checked_u32(need_out, "n_out")?,
+        ))
+    }
+
+    pub(crate) fn cpu_stat_latent_batch_into(
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        dim: usize,
+        op_code: u32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        let (_, _, eff_dim_u32, need_out) =
+            validate_stat_latent_batch(a, b, n_a, n_b, dim, op_code, out)?;
+        if need_out == 0 {
+            return Ok(());
+        }
+        let eff_dim = eff_dim_u32 as usize;
+        match op_code {
+            0 => {
+                for (i, dst) in out.iter_mut().enumerate().take(n_a) {
+                    let (mu1, s1) = (a[2 * i], a[2 * i + 1]);
+                    let (mu2, s2) = (b[2 * i], b[2 * i + 1]);
+                    if !mu1.is_finite()
+                        || !s1.is_finite()
+                        || !mu2.is_finite()
+                        || !s2.is_finite()
+                        || s1 <= 0.0
+                        || s2 <= 0.0
+                    {
+                        *dst = f32::NAN;
+                    } else {
+                        let dm = mu1 - mu2;
+                        let ds = s1 - s2;
+                        let arg = ((dm * dm + 2.0 * ds * ds) / (8.0 * s1 * s2)).sqrt();
+                        *dst = 2.0 * std::f32::consts::SQRT_2 * arg.asinh();
+                    }
+                }
+            }
+            1 => {
+                for (i, dst) in out.iter_mut().enumerate().take(n_a) {
+                    let (l1, s1) = (a[2 * i], a[2 * i + 1]);
+                    let (l2, s2) = (b[2 * i], b[2 * i + 1]);
+                    if !l1.is_finite()
+                        || !s1.is_finite()
+                        || !l2.is_finite()
+                        || !s2.is_finite()
+                        || s1 <= 0.0
+                        || s2 <= 0.0
+                    {
+                        *dst = f32::NAN;
+                    } else {
+                        let dl = l1 - l2;
+                        let ds = s1 - s2;
+                        let arg = ((dl * dl + ds * ds) / (4.0 * s1 * s2)).sqrt();
+                        *dst = std::f32::consts::SQRT_2 * arg.asinh();
+                    }
+                }
+            }
+            2 => {
+                for i in 0..n_a {
+                    let ai = &a[i * eff_dim..(i + 1) * eff_dim];
+                    for j in 0..n_b {
+                        let bj = &b[j * eff_dim..(j + 1) * eff_dim];
+                        let mut sum_sq = 0.0f32;
+                        for d in 0..eff_dim {
+                            let diff = ai[d] - bj[d];
+                            sum_sq += diff * diff;
+                        }
+                        out[i * n_b + j] = sum_sq.sqrt();
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "vulkan")]
@@ -699,6 +1047,8 @@ pub mod vulkan {
         QuatBatch,
         StaBatch,
         QuantLatticeBatch,
+        ManifoldGridBatch,
+        StatLatentBatch,
     }
 
     struct KernelSpec {
@@ -770,6 +1120,17 @@ pub mod vulkan {
                     binding_count: 2,
                     push_constant_size: std::mem::size_of::<QuantLatticeBatchPushConstants>()
                         as u32,
+                },
+                Self::ManifoldGridBatch => KernelSpec {
+                    spirv: MANIFOLD_GRID_BATCH_SPV,
+                    binding_count: 2,
+                    push_constant_size: std::mem::size_of::<ManifoldGridBatchPushConstants>()
+                        as u32,
+                },
+                Self::StatLatentBatch => KernelSpec {
+                    spirv: STAT_LATENT_BATCH_SPV,
+                    binding_count: 3,
+                    push_constant_size: std::mem::size_of::<StatLatentBatchPushConstants>() as u32,
                 },
             }
         }
@@ -2995,6 +3356,81 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
+        /// Dispatches NaN-masked 2D curvature / pullback / spectral conditioning (`0..=2`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_manifold_grid_batch_into(
+            &self,
+            input: &[f32],
+            rows: usize,
+            cols: usize,
+            dim: usize,
+            op_code: u32,
+            dr: f32,
+            dc: f32,
+            out: &mut [[f32; 4]],
+        ) -> Result<(), String> {
+            let (r_u32, c_u32, d_u32, n_u32) = crate::gpu::common::validate_manifold_grid_batch(
+                input, rows, cols, dim, op_code, dr, dc, out,
+            )?;
+            if n_u32 == 0 {
+                return Ok(());
+            }
+            let in_size = checked_buffer_size::<f32>(input.len())?;
+            let pc = ManifoldGridBatchPushConstants::new(r_u32, c_u32, d_u32, op_code, dr, dc);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(input),
+                    size: in_size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::ManifoldGridBatch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
+        /// Dispatches Fisher-Rao Gaussian/Cauchy pairs or pairwise Euclidean distances (`0..=2`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_stat_latent_batch_into(
+            &self,
+            a: &[f32],
+            b: &[f32],
+            n_a: usize,
+            n_b: usize,
+            dim: usize,
+            op_code: u32,
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            let (na_u32, nb_u32, d_u32, n_out_u32) =
+                crate::gpu::common::validate_stat_latent_batch(a, b, n_a, n_b, dim, op_code, out)?;
+            if n_out_u32 == 0 {
+                return Ok(());
+            }
+            let a_size = checked_buffer_size::<f32>(a.len())?;
+            let b_size = checked_buffer_size::<f32>(b.len())?;
+            let pc = StatLatentBatchPushConstants::new(na_u32, nb_u32, d_u32, op_code);
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(a),
+                    size: a_size,
+                },
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(b),
+                    size: b_size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::StatLatentBatch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [n_out_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
             )
         }
     }

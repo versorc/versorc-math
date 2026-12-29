@@ -33,5 +33,5 @@ Instead, report it privately through either of the following channels:
 ## Scope & Hardening Notes
 
 - Core Rust routines with `unsafe` SIMD, pointer, or FFI blocks enforce runtime length/alignment/bounds assertions prior to entering `unsafe` regions.
-- All 12 Slang AOT compute kernel sets under `shaders/slang/*.slang` (compiled to SPIR-V 1.3 `shaders/*.spv`, CUDA PTX `shaders/ptx/*.ptx`, and NVRTC fallback `shaders/ptx/*.kernel.cu`) are continuously checked in CI, with SPIR-V binaries validated using `spirv-val --target-env vulkan1.1`.
+- All 14 Slang AOT compute kernel sets under `shaders/slang/*.slang` (compiled to SPIR-V 1.3 `shaders/*.spv`, CUDA PTX `shaders/ptx/*.ptx`, and NVRTC fallback `shaders/ptx/*.kernel.cu`) are continuously checked in CI, with SPIR-V binaries validated using `spirv-val --target-env vulkan1.1`.
 - Reports concerning third-party optional dependencies (`ash`, `pyo3`, `serde`, `bytemuck`) should be coordinated with upstream maintainers when applicable.

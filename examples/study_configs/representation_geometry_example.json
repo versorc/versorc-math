@@ -1,0 +1,17 @@
+{
+  "study": "representation_geometry",
+  "input": {
+    "format": "npz",
+    "path": "embeddings.npz",
+    "layers_key": "embeddings_lnd",
+    "labels_key": "labels_n"
+  },
+  "options": {
+    "k": 5,
+    "seed": 42,
+    "trim_quantile": 0.9,
+    "run_null_control": true,
+    "centered": true,
+    "backend": "auto"
+  }
+}

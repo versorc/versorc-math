@@ -9,7 +9,7 @@ from typing import Optional
 
 _SECTIONS = {
     "gpu": (
-        "Universal GPU & CPU-SIMD Dispatch (12 Slang AOT Kernels)",
+        "Universal GPU & CPU-SIMD Dispatch (14 Slang AOT Kernels)",
         [
             (
                 "UniversalComputeContext / GpuComputeContext",
@@ -109,6 +109,20 @@ _SECTIONS = {
                 "CUDA / Vulkan / CPU-SIMD",
                 "Batch Conway-Sloane E8/D8 nearest-lattice projection or unnormalized 8-pt FWHT.",
             ),
+            (
+                "dispatch_manifold_grid_batch",
+                "ctx.dispatch_manifold_grid_batch(field_f32, rows, cols, dim=1, op_code=0, dr=1.0, dc=1.0)",
+                "field_f32: [rows*cols*dim] f32, op_code: 0=K/H | 1=pullback | 2=spectral(cond)",
+                "CUDA / Vulkan / CPU-SIMD",
+                "NaN-masked 2D curvature (K, H, grad_norm, interior) or induced pullback metric & spectral conditioning.",
+            ),
+            (
+                "dispatch_stat_latent_batch",
+                "ctx.dispatch_stat_latent_batch(a, b=None, op_code=0)",
+                "a/b: [N, 2] for op 0=Gaussian FR | 1=Cauchy FR, or [n_a, D]/[n_b, D] for op 2=pairwise L2",
+                "CUDA / Vulkan / CPU-SIMD",
+                "Batched cancellation-free Fisher-Rao distances or O(n_a * n_b * D) Euclidean distance matrix.",
+            ),
         ],
     ),
     "ga": (
@@ -193,7 +207,7 @@ _SECTIONS = {
             (
                 "PoincarePoint / PoincarePoint64 / CayleyKleinSpace",
                 "p = vm.PoincarePoint([0.1,0.2,0.0]); p64 = vm.PoincarePoint64([1.0-1e-10,0.0]); sp = vm.CayleyKleinSpace.hyperbolic()",
-                "methods: norm, norm_sq, lambda_factor, geodesic_distance, mobius_add, to_klein, from_klein, einstein_midpoint | ck: distance(a, b) (continuous limit 2*||a-b|| at tau=0)",
+                "methods: norm, norm_sq, lambda_factor, geodesic_distance, mobius_add, exp_map_zero, log_map_zero, exp_map, log_map, geodesic_arc, karcher_mean, karcher_mean_with_report, to_klein, from_klein, einstein_midpoint | ck: distance(a, b) (continuous limit 2*||a-b|| at tau=0)",
                 "CPU (use dispatch_poincare_batch for f32 GPU)",
                 "Cancellation-free 2*asinh distance, Mobius addition, Klein conversion, Einstein midpoint, and f64 near-boundary support (rel=0.00e0 up to k=12).",
             ),
@@ -233,7 +247,7 @@ _SECTIONS = {
             (
                 "VrcQuire64",
                 "q = vm.VrcQuire64(); q.accumulate_f64(1e20); q.accumulate_f64(1.0); q.accumulate_f64(-1e20)",
-                "ctor: (base_exp=-128) | getters: meta, count, base_exp | methods: accumulate_f64, accumulate_line, merge, to_f64 | static: dot_f32_exact(a, b), sum_f64_exact(vals)",
+                "ctor: (base_exp=-128) | getters: meta, count, base_exp | methods: accumulate_f64, accumulate_line, merge, to_f64 | static: dot_f32_exact(a, b), dot_f32_exact_checked(a, b), sum_f64_exact(vals), sum_f64_exact_checked(vals)",
                 "CPU (448-bit exact integer)",
                 "Cancellation-free, order-independent two's-complement super-accumulator.",
             ),
@@ -253,22 +267,55 @@ _SECTIONS = {
             ),
         ],
     ),
+    "manifolds": (
+        "Statistical Manifolds, 2D Curvature Grids, Latent Geometry & Workflows (v0.2.5)",
+        [
+            (
+                "stat_manifold",
+                "mu, sigma = vm.stat_manifold.exact_moments_auto_scaled(xs, ddof=0); cps = vm.stat_manifold.FisherTrajectory64.changepoint_disjoint(xs, window=16)",
+                "GaussianManifoldPoint64, FisherTrajectory64, CauchyManifoldPoint64, ExponentialManifold1D, DiagGaussianManifold64, product_manifold_distance, on_quire_issue='raise'|'report'",
+                "CPU (f64, VrcQuire64 + PoincarePoint64)",
+                "Information-geometric Fisher-Rao distances, auto-scaled exact moments, disjoint changepoints, Karcher means with convergence reports, and QuirePrecisionError guards.",
+            ),
+            (
+                "manifold_grid",
+                "g = vm.manifold_grid.ManifoldGrid2D(z2d); p0 = g.persistence_0d_sublevel(); pb = vm.manifold_grid.pullback_metric_2d(desc3d, include_conditioning=True)",
+                "values: (R, C) f64 | descriptors: (R, C, D) f64 | persistence_0d_sublevel/superlevel(4|8) | betti0_curve_1d | inverse_reg",
+                "CPU (f64) + GPU batch via dispatch_manifold_grid_batch",
+                "NaN-masked discrete gradient/Hessian, Monge-patch K/H curvature, pullback metric + cond(g) + regularized inverse, Elder-rule 0D persistence, 1D Betti-0 curves, and steepest-descent basins.",
+            ),
+            (
+                "latent_geometry",
+                "er = vm.latent_geometry.effective_rank_from_activations(x); cka = vm.latent_geometry.linear_cka_unbiased(x, y)",
+                "jacobi_symmetric_eigenpairs, randomized_svd_eigenvalues, fast_spectral_ranks, rate_distortion_profile, bures_wasserstein_distance_sq, intrinsic_dim_twonn, analyze_layer_attractors, gromov_delta_hyperbolicity",
+                "CPU (f32/f64, pure Rust)",
+                "Scale-invariant spectral rank (Jacobi <=256 / RSVD >256), unbiased HSIC_1 CKA, PSD-checked Bures-Wasserstein, rate-distortion probes, TwoNN, and 6 layer attractor invariants.",
+            ),
+            (
+                "workflows",
+                "rep = vm.workflows.run_study(config_dict)  # CLI: examples/run_manifold_study.py",
+                "studies: series_regime_analysis | field_topology_analysis | representation_geometry | distribution_preconditioning | backend=cpu|auto|vulkan|cuda",
+                "CPU (zero mandatory deps; lazy NumPy for NPZ)",
+                "Schema-validated study orchestration enforcing equal-coverage masks, collinearity/PCA whitening gates, parity splits, unbiased CKA null controls, and explicit Quire reporting.",
+            ),
+        ],
+    ),
     "buffers": (
         "Zero-Copy PEP 3118 Buffers & Visualization",
         [
             (
-                "VersorBufferF32 / VersorBufferI32",
+                "VersorBufferF32 / VersorBufferF64 / VersorBufferI32",
                 "arr = np.asarray(buf)  # zero-copy PEP 3118 view",
                 "shape, ndim, size, dtype, nbytes, tolist(), tobytes()",
                 "Host zero-copy",
-                "Contiguous f32/i32 memory buffers compatible with memoryview() and numpy.asarray().",
+                "Contiguous f32/f64/i32 memory buffers compatible with memoryview() and numpy.asarray().",
             ),
             (
                 "DeviceBufferF32",
                 "d = ctx.upload(arr); ctx.dispatch_silu_mul_device(g, u, d, synchronize=False); ctx.sync()",
                 "methods: upload(x), alloc(n), download(), is_on_gpu(), backend_name(), sync(), __cuda_array_interface__ (CUDA only) | 12 dispatch_*_device ops (batched on Vulkan up to 64 ops with synchronize=False)",
                 "CUDA / Vulkan VRAM / Host fallback",
-                "Persistent buffer for all 12 Slang AOT kernels without per-op host copies; CUDA exposes zero-copy __cuda_array_interface__.",
+                "Persistent buffer for all 14 Slang AOT kernels without per-op host copies; CUDA exposes zero-copy __cuda_array_interface__.",
             ),
             (
                 "ganja",
@@ -282,7 +329,7 @@ _SECTIONS = {
                 'vm.catalog(section="gpu")',
                 "section: optional key, print_tree: bool = True",
                 "Host",
-                "Prints and returns this static tree (sections: gpu, ga, pga, cga, sta, hyperbolic, quant, buffers).",
+                "Prints and returns this static tree (sections: gpu, ga, pga, cga, sta, hyperbolic, quant, manifolds, buffers).",
             ),
             (
                 "audit",

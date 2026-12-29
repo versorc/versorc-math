@@ -1,6 +1,7 @@
 cff-version: 1.2.0
-title: "versorc-math: Clifford Geometric Algebra, 64-Byte DOP Kernels, and Versor Quantization Engine"
+title: "versorc-math: Clifford Geometric Algebra, Statistical Manifolds, and Slang AOT Versor Engine"
 message: "If you use versorc-math in academic research, benchmarks, or production software, please cite it using this metadata."
+abstract: "Zero-dependency Rust and Python engine combining Clifford Geometric Algebra, 64-byte DOP versor kernels and exact 448-bit VrcQuire64 reductions, O(N) BCSR Niklasson SP2 spectral purification, low-bit geometric quantization, Fisher-Rao statistical manifolds, NaN-masked 2D curvature and Elder-rule 0D persistent homology, latent-space geometry diagnostics, generic CLI workflows, and 14 single-source Slang AOT GPU kernels (Vulkan SPIR-V 1.3, CUDA PTX/NVRTC, CPU SIMD fallback)."
 type: software
 authors:
   - name: "The VersorC Project Contributors"
@@ -14,9 +15,16 @@ date-released: "2026-12-29"
 keywords:
   - geometric-algebra
   - clifford-algebra
+  - information-geometry
+  - statistical-manifolds
+  - persistent-homology
+  - spectral-purification
   - simd
   - avx2
   - vulkan
+  - cuda
+  - slang
   - fixed-point
   - data-oriented-design
   - quantization
+  - python

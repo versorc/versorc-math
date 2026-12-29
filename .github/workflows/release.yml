@@ -30,7 +30,7 @@ jobs:
           fi
 
       - name: Run Core Verification Tests
-        run: cargo test --locked --no-default-features -- --test-threads=1
+        run: cargo test --locked --release --no-default-features -- --test-threads=1
 
       - name: Package Crate Archive
         run: |

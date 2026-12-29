@@ -19,7 +19,9 @@ use crate::latent_geometry::{
     local_contraction_rate_with_options, pairwise_euclidean_distances, randomized_svd_eigenvalues,
     rate_distortion_profile, LatentGeometryError, TrajectoryConfig, EXACT_JACOBI_THRESHOLD,
 };
-use crate::manifold_grid::{pullback_metric_2d, ManifoldGrid2D, ManifoldGridError};
+use crate::manifold_grid::{
+    betti0_curve_1d, pullback_metric_2d, ManifoldGrid2D, ManifoldGridError,
+};
 use crate::stat_manifold::{
     exact_moments_auto_scaled, exact_moments_with_base_exps, product_manifold_distance,
     CauchyManifoldPoint64, DiagGaussianManifold64, ExponentialManifold1D, FisherTrajectory64,
@@ -1364,6 +1366,24 @@ impl PyManifoldGrid2D {
         Ok(out.unbind())
     }
 
+    #[pyo3(signature = (connectivity = 4))]
+    fn persistence_0d_sublevel(&self, py: Python<'_>, connectivity: u8) -> PyResult<Py<PyList>> {
+        let pairs = self
+            .inner
+            .persistence_0d_sublevel(connectivity)
+            .map_err(map_grid_err)?;
+        persistence_pairs_to_pylist(py, &pairs)
+    }
+
+    #[pyo3(signature = (connectivity = 4))]
+    fn persistence_0d_superlevel(&self, py: Python<'_>, connectivity: u8) -> PyResult<Py<PyList>> {
+        let pairs = self
+            .inner
+            .persistence_0d_superlevel(connectivity)
+            .map_err(map_grid_err)?;
+        persistence_pairs_to_pylist(py, &pairs)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "ManifoldGrid2D(rows={}, cols={}, dr={}, dc={})",
@@ -1372,13 +1392,51 @@ impl PyManifoldGrid2D {
     }
 }
 
+fn persistence_pairs_to_pylist(
+    py: Python<'_>,
+    pairs: &[crate::manifold_grid::PersistencePair0D],
+) -> PyResult<Py<PyList>> {
+    let items: Vec<Py<PyDict>> = pairs
+        .iter()
+        .map(|p| {
+            let d = PyDict::new(py);
+            d.set_item("birth", p.birth)?;
+            d.set_item("death", p.death)?;
+            d.set_item("lifespan", p.lifespan)?;
+            d.set_item("birth_rc", p.birth_rc)?;
+            d.set_item("death_rc", p.death_rc)?;
+            d.set_item("essential", p.essential)?;
+            Ok(d.unbind())
+        })
+        .collect::<PyResult<_>>()?;
+    Ok(PyList::new(py, items)?.unbind())
+}
+
+#[pyfunction(name = "betti0_curve_1d")]
+fn py_betti0_curve_1d(
+    py: Python<'_>,
+    coords: &Bound<'_, PyAny>,
+    values: &Bound<'_, PyAny>,
+    thresholds: &Bound<'_, PyAny>,
+) -> PyResult<Vec<usize>> {
+    with_f64_slice_1d(py, coords, |cs| {
+        with_f64_slice_1d(py, values, |vs| {
+            with_f64_slice_1d(py, thresholds, |ts| {
+                betti0_curve_1d(cs, vs, ts).map_err(map_grid_err)
+            })
+        })
+    })
+}
+
 #[pyfunction(name = "pullback_metric_2d")]
-#[pyo3(signature = (descriptors, dr = 1.0, dc = 1.0))]
+#[pyo3(signature = (descriptors, dr = 1.0, dc = 1.0, include_conditioning = false, inverse_reg = None))]
 fn py_pullback_metric_2d(
     py: Python<'_>,
     descriptors: &Bound<'_, PyAny>,
     dr: f64,
     dc: f64,
+    include_conditioning: bool,
+    inverse_reg: Option<f64>,
 ) -> PyResult<Py<PyDict>> {
     let pm = with_f64_slice_3d(py, descriptors, |data, rows, cols, dim| {
         pullback_metric_2d(data, rows, cols, dim, dr, dc).map_err(map_grid_err)
@@ -1388,20 +1446,50 @@ fn py_pullback_metric_2d(
     out.set_item("cols", pm.cols)?;
     out.set_item(
         "g_rr",
-        VersorBufferF64::from_vec_2d(pm.g_rr, pm.rows, pm.cols)?,
+        VersorBufferF64::from_vec_2d(pm.g_rr.clone(), pm.rows, pm.cols)?,
     )?;
     out.set_item(
         "g_rc",
-        VersorBufferF64::from_vec_2d(pm.g_rc, pm.rows, pm.cols)?,
+        VersorBufferF64::from_vec_2d(pm.g_rc.clone(), pm.rows, pm.cols)?,
     )?;
     out.set_item(
         "g_cc",
-        VersorBufferF64::from_vec_2d(pm.g_cc, pm.rows, pm.cols)?,
+        VersorBufferF64::from_vec_2d(pm.g_cc.clone(), pm.rows, pm.cols)?,
     )?;
     out.set_item(
         "area_element",
-        VersorBufferF64::from_vec_2d(pm.area_element, pm.rows, pm.cols)?,
+        VersorBufferF64::from_vec_2d(pm.area_element.clone(), pm.rows, pm.cols)?,
     )?;
+    if include_conditioning {
+        let cond = pm.condition_numbers();
+        out.set_item(
+            "lambda_min",
+            VersorBufferF64::from_vec_2d(cond.lambda_min, cond.rows, cond.cols)?,
+        )?;
+        out.set_item(
+            "lambda_max",
+            VersorBufferF64::from_vec_2d(cond.lambda_max, cond.rows, cond.cols)?,
+        )?;
+        out.set_item(
+            "condition_number",
+            VersorBufferF64::from_vec_2d(cond.condition_number, cond.rows, cond.cols)?,
+        )?;
+    }
+    if let Some(reg) = inverse_reg {
+        let inv = pm.regularized_inverse(reg).map_err(map_grid_err)?;
+        out.set_item(
+            "inv_g_rr",
+            VersorBufferF64::from_vec_2d(inv.g_rr, inv.rows, inv.cols)?,
+        )?;
+        out.set_item(
+            "inv_g_rc",
+            VersorBufferF64::from_vec_2d(inv.g_rc, inv.rows, inv.cols)?,
+        )?;
+        out.set_item(
+            "inv_g_cc",
+            VersorBufferF64::from_vec_2d(inv.g_cc, inv.rows, inv.cols)?,
+        )?;
+    }
     Ok(out.unbind())
 }
 
@@ -2113,6 +2201,7 @@ pub fn register_submodules(py: Python<'_>, parent: &Bound<'_, PyModule>) -> PyRe
     let mg = PyModule::new(py, "manifold_grid")?;
     mg.add_class::<PyManifoldGrid2D>()?;
     mg.add_function(wrap_pyfunction!(py_pullback_metric_2d, &mg)?)?;
+    mg.add_function(wrap_pyfunction!(py_betti0_curve_1d, &mg)?)?;
     parent.add_submodule(&mg)?;
 
     // latent_geometry submodule

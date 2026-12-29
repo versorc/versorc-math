@@ -253,15 +253,17 @@ pub mod cuda {
     };
     use crate::gpu::shaders::{
         CgaTransformPushConstants, Cl2BatchPushConstants, GaCl3BatchPushConstants,
-        PgaTransformPushConstants, PoincareBatchPushConstants, QuantLatticeBatchPushConstants,
-        QuatBatchPushConstants, RmsNormPushConstants, RopePushConstants, SiluMulPushConstants,
-        StaBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX,
-        CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, GA_CL3_BATCH_CUDA_CU, GA_CL3_BATCH_PTX,
+        ManifoldGridBatchPushConstants, PgaTransformPushConstants, PoincareBatchPushConstants,
+        QuantLatticeBatchPushConstants, QuatBatchPushConstants, RmsNormPushConstants,
+        RopePushConstants, SiluMulPushConstants, StaBatchPushConstants,
+        StatLatentBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU,
+        CGA_TRANSFORM_PTX, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, GA_CL3_BATCH_CUDA_CU,
+        GA_CL3_BATCH_PTX, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
         PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, POINCARE_MOBIUS_BATCH_CUDA_CU,
         POINCARE_MOBIUS_BATCH_PTX, QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX,
         QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, RMSNORM_CUDA_CU, RMSNORM_PTX, ROPE_CUDA_CU, ROPE_PTX,
-        SILU_MUL_CUDA_CU, SILU_MUL_PTX, SLANG_CUDA_PRELUDE_CUH, STA_BATCH_CUDA_CU, STA_BATCH_PTX,
-        VEC_ADD_CUDA_CU, VEC_ADD_PTX,
+        SILU_MUL_CUDA_CU, SILU_MUL_PTX, SLANG_CUDA_PRELUDE_CUH, STAT_LATENT_BATCH_CUDA_CU,
+        STAT_LATENT_BATCH_PTX, STA_BATCH_CUDA_CU, STA_BATCH_PTX, VEC_ADD_CUDA_CU, VEC_ADD_PTX,
     };
     use crate::pga::PgaMotor;
     pub use cudarc::cublas::sys::cublasOperation_t;
@@ -305,6 +307,8 @@ pub mod cuda {
         QuatBatch,
         StaBatch,
         QuantLatticeBatch,
+        ManifoldGridBatch,
+        StatLatentBatch,
     }
 
     struct SlangCudaKernelSpec {
@@ -401,6 +405,20 @@ pub mod cuda {
                     ptx_src: QUANT_LATTICE_BATCH_PTX,
                     cu_body_src: QUANT_LATTICE_BATCH_CUDA_CU,
                     entry_fn: "versorc_quant_lattice_batch",
+                },
+                Self::ManifoldGridBatch => SlangCudaKernelSpec {
+                    cache_key: "slang_manifold_grid_batch",
+                    rtc_cache_key: "slang_rtc_manifold_grid_batch",
+                    ptx_src: MANIFOLD_GRID_BATCH_PTX,
+                    cu_body_src: MANIFOLD_GRID_BATCH_CUDA_CU,
+                    entry_fn: "versorc_manifold_grid_batch",
+                },
+                Self::StatLatentBatch => SlangCudaKernelSpec {
+                    cache_key: "slang_stat_latent_batch",
+                    rtc_cache_key: "slang_rtc_stat_latent_batch",
+                    ptx_src: STAT_LATENT_BATCH_PTX,
+                    cu_body_src: STAT_LATENT_BATCH_CUDA_CU,
+                    entry_fn: "versorc_stat_latent_batch",
                 },
             }
         }
@@ -1999,6 +2017,212 @@ pub mod cuda {
             )?;
             self.copy_from_device(&out_dev, bytemuck::cast_slice_mut(out))
         }
+
+        /// Zero-copy device dispatch for `manifold_grid_batch` (`0=K/H, 1=pullback, 2=spectral`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_manifold_grid_batch_device(
+            &self,
+            input: &SmartCudaBuffer<f32>,
+            rows: u32,
+            cols: u32,
+            dim: u32,
+            op_code: u32,
+            dr: f32,
+            dc: f32,
+            out: &mut SmartCudaBuffer<f32>,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 2 {
+                return Err(format!(
+                    "Invalid manifold_grid_batch op_code {} (expected 0..=2)",
+                    op_code
+                ));
+            }
+            if !dr.is_finite() || !dc.is_finite() || dr <= 0.0 || dc <= 0.0 {
+                return Err("Grid spacing dr and dc must be finite and > 0".to_string());
+            }
+            let eff_dim = if op_code == 0 { 1usize } else { dim as usize };
+            if eff_dim == 0 {
+                return Err("Descriptor dim must be > 0".to_string());
+            }
+            let total = (rows as usize)
+                .checked_mul(cols as usize)
+                .ok_or_else(|| "Grid cell count overflow".to_string())?;
+            let in_need = total
+                .checked_mul(eff_dim)
+                .ok_or_else(|| "Grid input count overflow".to_string())?;
+            let out_need = total
+                .checked_mul(4)
+                .ok_or_else(|| "Grid output count overflow".to_string())?;
+            if input.len() < in_need || out.len() < out_need {
+                return Err(format!(
+                    "SmartCudaBuffer too small (in={} < {}, out={} < {})",
+                    input.len(),
+                    in_need,
+                    out.len(),
+                    out_need
+                ));
+            }
+            if total == 0 {
+                return Ok(());
+            }
+            let n_u32 = u32::try_from(total).map_err(|_| "Grid cells exceed u32".to_string())?;
+            let func = self.load_slang_kernel(SlangKernelId::ManifoldGridBatch)?;
+            let pc =
+                ManifoldGridBatchPushConstants::new(rows, cols, eff_dim as u32, op_code, dr, dc);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(n_u32, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, input);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Zero-copy device dispatch for `stat_latent_batch` (`0=gauss FR, 1=cauchy FR, 2=pairwise L2`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_stat_latent_batch_device(
+            &self,
+            a: &SmartCudaBuffer<f32>,
+            b: &SmartCudaBuffer<f32>,
+            n_a: u32,
+            n_b: u32,
+            dim: u32,
+            op_code: u32,
+            out: &mut SmartCudaBuffer<f32>,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            if op_code > 2 {
+                return Err(format!(
+                    "Invalid stat_latent_batch op_code {} (expected 0..=2)",
+                    op_code
+                ));
+            }
+            let (in_a_need, in_b_need, out_need, eff_dim) = if op_code == 2 {
+                if dim == 0 {
+                    return Err("dim must be > 0 for pairwise Euclidean distance".to_string());
+                }
+                let na = (n_a as usize)
+                    .checked_mul(dim as usize)
+                    .ok_or_else(|| "a size overflow".to_string())?;
+                let nb = (n_b as usize)
+                    .checked_mul(dim as usize)
+                    .ok_or_else(|| "b size overflow".to_string())?;
+                let no = (n_a as usize)
+                    .checked_mul(n_b as usize)
+                    .ok_or_else(|| "output size overflow".to_string())?;
+                (na, nb, no, dim)
+            } else {
+                let na = (n_a as usize)
+                    .checked_mul(2)
+                    .ok_or_else(|| "pair input overflow".to_string())?;
+                (na, na, n_a as usize, 2)
+            };
+            if a.len() < in_a_need || b.len() < in_b_need || out.len() < out_need {
+                return Err(format!(
+                    "SmartCudaBuffer too small (a={} < {}, b={} < {}, out={} < {})",
+                    a.len(),
+                    in_a_need,
+                    b.len(),
+                    in_b_need,
+                    out.len(),
+                    out_need
+                ));
+            }
+            if out_need == 0 {
+                return Ok(());
+            }
+            let n_out_u32 =
+                u32::try_from(out_need).map_err(|_| "Output elements exceed u32".to_string())?;
+            let func = self.load_slang_kernel(SlangKernelId::StatLatentBatch)?;
+            let pc = StatLatentBatchPushConstants::new(n_a, n_b, eff_dim, op_code);
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(n_out_u32, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, a);
+                    Self::push_smart_ref(args, b);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Dispatches NaN-masked 2D curvature / pullback / spectral conditioning on CUDA GPU.
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_manifold_grid_batch_into(
+            &self,
+            input: &[f32],
+            rows: usize,
+            cols: usize,
+            dim: usize,
+            op_code: u32,
+            dr: f32,
+            dc: f32,
+            out: &mut [[f32; 4]],
+        ) -> Result<(), String> {
+            let (r_u32, c_u32, d_u32, n_u32) = crate::gpu::common::validate_manifold_grid_batch(
+                input, rows, cols, dim, op_code, dr, dc, out,
+            )?;
+            if n_u32 == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::ManifoldGridBatch)?;
+            let pc = ManifoldGridBatchPushConstants::new(r_u32, c_u32, d_u32, op_code, dr, dc);
+            let in_dev = self.clone_to_device(input)?;
+            let mut out_dev = self.alloc_device_zeros::<f32>(out.len() * 4)?;
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(n_u32, WORKGROUP_SIZE_1D),
+                false,
+                |args| {
+                    args.arg(&pc);
+                    args.arg(&in_dev);
+                    args.arg(&mut out_dev);
+                },
+            )?;
+            self.copy_from_device(&out_dev, bytemuck::cast_slice_mut(out))
+        }
+
+        /// Dispatches Fisher-Rao Gaussian/Cauchy pairs or pairwise Euclidean distances on CUDA GPU.
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_stat_latent_batch_into(
+            &self,
+            a: &[f32],
+            b: &[f32],
+            n_a: usize,
+            n_b: usize,
+            dim: usize,
+            op_code: u32,
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            let (na_u32, nb_u32, d_u32, n_out_u32) =
+                crate::gpu::common::validate_stat_latent_batch(a, b, n_a, n_b, dim, op_code, out)?;
+            if n_out_u32 == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::StatLatentBatch)?;
+            let pc = StatLatentBatchPushConstants::new(na_u32, nb_u32, d_u32, op_code);
+            let a_dev = self.clone_to_device(a)?;
+            let b_dev = self.clone_to_device(b)?;
+            let mut out_dev = self.alloc_device_zeros::<f32>(out.len())?;
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(n_out_u32, WORKGROUP_SIZE_1D),
+                false,
+                |args| {
+                    args.arg(&pc);
+                    args.arg(&a_dev);
+                    args.arg(&b_dev);
+                    args.arg(&mut out_dev);
+                },
+            )?;
+            self.copy_from_device(&out_dev, out)
+        }
     }
 
     // (re-exports consolidated at top of cuda module)
@@ -2464,6 +2688,98 @@ impl UniversalComputeContext {
     ) -> Result<Vec<[f32; 8]>, String> {
         let mut out = vec![[0.0f32; 8]; input.len()];
         self.dispatch_quant_lattice_batch_into(input, op_code, &mut out)?;
+        Ok(out)
+    }
+
+    /// Dispatches NaN-masked 2D curvature (`0`), pullback metric (`1`), or spectral conditioning (`2`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_manifold_grid_batch_into(
+        &self,
+        input: &[f32],
+        rows: usize,
+        cols: usize,
+        dim: usize,
+        op_code: u32,
+        dr: f32,
+        dc: f32,
+        out: &mut [[f32; 4]],
+    ) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "cuda")]
+            Self::Cuda(rt) => {
+                rt.dispatch_manifold_grid_batch_into(input, rows, cols, dim, op_code, dr, dc, out)
+            }
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(vk, _) => {
+                vk.dispatch_manifold_grid_batch_into(input, rows, cols, dim, op_code, dr, dc, out)
+            }
+            Self::CpuFallback(_) => crate::gpu::common::cpu_manifold_grid_batch_into(
+                input, rows, cols, dim, op_code, dr, dc, out,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_manifold_grid_batch(
+        &self,
+        input: &[f32],
+        rows: usize,
+        cols: usize,
+        dim: usize,
+        op_code: u32,
+        dr: f32,
+        dc: f32,
+    ) -> Result<Vec<[f32; 4]>, String> {
+        let n = rows
+            .checked_mul(cols)
+            .ok_or_else(|| "Grid cell count overflow".to_string())?;
+        let mut out = vec![[0.0f32; 4]; n];
+        self.dispatch_manifold_grid_batch_into(input, rows, cols, dim, op_code, dr, dc, &mut out)?;
+        Ok(out)
+    }
+
+    /// Dispatches Fisher-Rao Gaussian (`0`), Fisher-Rao Cauchy (`1`), or pairwise Euclidean L2 (`2`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_stat_latent_batch_into(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        dim: usize,
+        op_code: u32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "cuda")]
+            Self::Cuda(rt) => rt.dispatch_stat_latent_batch_into(a, b, n_a, n_b, dim, op_code, out),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(vk, _) => {
+                vk.dispatch_stat_latent_batch_into(a, b, n_a, n_b, dim, op_code, out)
+            }
+            Self::CpuFallback(_) => {
+                crate::gpu::common::cpu_stat_latent_batch_into(a, b, n_a, n_b, dim, op_code, out)
+            }
+        }
+    }
+
+    pub fn dispatch_stat_latent_batch(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        dim: usize,
+        op_code: u32,
+    ) -> Result<Vec<f32>, String> {
+        let n_out = if op_code == 2 {
+            n_a.checked_mul(n_b)
+                .ok_or_else(|| "Pairwise output size overflow".to_string())?
+        } else {
+            n_a
+        };
+        let mut out = vec![0.0f32; n_out];
+        self.dispatch_stat_latent_batch_into(a, b, n_a, n_b, dim, op_code, &mut out)?;
         Ok(out)
     }
 }

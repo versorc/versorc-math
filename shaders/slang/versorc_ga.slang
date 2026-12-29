@@ -226,7 +226,7 @@ float3 poincare_clamp(float3 p) {
     return p;
 }
 
-float safe_two_asinh(float x) {
+public float safe_two_asinh(float x) {
     // Cancellation-free 2 * asinh(x) for x >= 0 (avoids sqrt(z^2 - 1) near z = 1 and overflow at large x).
     if (x > 1e18) {
         return 2.0 * (log(x) + 0.6931471805599453);

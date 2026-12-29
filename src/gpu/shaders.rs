@@ -19,6 +19,8 @@ pub const CL2_BATCH_SPV: &[u8] = include_bytes!("../../shaders/cl2_batch.spv");
 pub const QUAT_BATCH_SPV: &[u8] = include_bytes!("../../shaders/quat_batch.spv");
 pub const STA_BATCH_SPV: &[u8] = include_bytes!("../../shaders/sta_batch.spv");
 pub const QUANT_LATTICE_BATCH_SPV: &[u8] = include_bytes!("../../shaders/quant_lattice_batch.spv");
+pub const MANIFOLD_GRID_BATCH_SPV: &[u8] = include_bytes!("../../shaders/manifold_grid_batch.spv");
+pub const STAT_LATENT_BATCH_SPV: &[u8] = include_bytes!("../../shaders/stat_latent_batch.spv");
 
 pub const SLANG_CUDA_PRELUDE_CUH: &str = include_str!("../../shaders/ptx/slang_cuda_prelude.cuh");
 
@@ -35,6 +37,8 @@ pub const CL2_BATCH_PTX: &str = include_str!("../../shaders/ptx/cl2_batch.ptx");
 pub const QUAT_BATCH_PTX: &str = include_str!("../../shaders/ptx/quat_batch.ptx");
 pub const STA_BATCH_PTX: &str = include_str!("../../shaders/ptx/sta_batch.ptx");
 pub const QUANT_LATTICE_BATCH_PTX: &str = include_str!("../../shaders/ptx/quant_lattice_batch.ptx");
+pub const MANIFOLD_GRID_BATCH_PTX: &str = include_str!("../../shaders/ptx/manifold_grid_batch.ptx");
+pub const STAT_LATENT_BATCH_PTX: &str = include_str!("../../shaders/ptx/stat_latent_batch.ptx");
 
 pub const ROPE_CUDA_CU: &str = include_str!("../../shaders/ptx/rope.kernel.cu");
 pub const SILU_MUL_CUDA_CU: &str = include_str!("../../shaders/ptx/silu_mul.kernel.cu");
@@ -50,6 +54,10 @@ pub const QUAT_BATCH_CUDA_CU: &str = include_str!("../../shaders/ptx/quat_batch.
 pub const STA_BATCH_CUDA_CU: &str = include_str!("../../shaders/ptx/sta_batch.kernel.cu");
 pub const QUANT_LATTICE_BATCH_CUDA_CU: &str =
     include_str!("../../shaders/ptx/quant_lattice_batch.kernel.cu");
+pub const MANIFOLD_GRID_BATCH_CUDA_CU: &str =
+    include_str!("../../shaders/ptx/manifold_grid_batch.kernel.cu");
+pub const STAT_LATENT_BATCH_CUDA_CU: &str =
+    include_str!("../../shaders/ptx/stat_latent_batch.kernel.cu");
 
 /// Push constant payload for Planar Spinor Bank (RoPE) compute shader.
 #[repr(C)]
@@ -402,6 +410,58 @@ impl QuantLatticeBatchPushConstants {
     }
 }
 
+/// Push constant payload for 2D NaN-masked discrete curvature & pullback metric kernels (`0..=2`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct ManifoldGridBatchPushConstants {
+    pub rows: u32,
+    pub cols: u32,
+    pub dim: u32,
+    pub op_code: u32,
+    pub dr: f32,
+    pub dc: f32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+impl ManifoldGridBatchPushConstants {
+    pub fn new(rows: u32, cols: u32, dim: u32, op_code: u32, dr: f32, dc: f32) -> Self {
+        Self {
+            rows,
+            cols,
+            dim,
+            op_code,
+            dr,
+            dc,
+            _pad0: 0,
+            _pad1: 0,
+        }
+    }
+}
+
+/// Push constant payload for statistical-manifold Fisher-Rao & pairwise L2 batch kernels (`0..=2`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct StatLatentBatchPushConstants {
+    pub n_a: u32,
+    pub n_b: u32,
+    pub dim: u32,
+    pub op_code: u32,
+}
+
+impl StatLatentBatchPushConstants {
+    pub fn new(n_a: u32, n_b: u32, dim: u32, op_code: u32) -> Self {
+        Self {
+            n_a,
+            n_b,
+            dim,
+            op_code,
+        }
+    }
+}
+
 #[cfg(feature = "cuda")]
 mod cuda_device_repr_impls {
     use super::*;
@@ -428,5 +488,7 @@ mod cuda_device_repr_impls {
         QuatBatchPushConstants,
         StaBatchPushConstants,
         QuantLatticeBatchPushConstants,
+        ManifoldGridBatchPushConstants,
+        StatLatentBatchPushConstants,
     );
 }

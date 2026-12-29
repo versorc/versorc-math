@@ -1,7 +1,8 @@
-from typing import Any, Dict, List, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from ._versorc_math import VersorBufferF64
 
+Float64Seq = Union[Sequence[float], VersorBufferF64, Any]
 Float642D = Union[Sequence[Sequence[float]], VersorBufferF64, Any]
 Float643D = Union[Sequence[Sequence[Sequence[float]]], Any]
 
@@ -21,9 +22,21 @@ class ManifoldGrid2D:
         self, seeds: Sequence[Tuple[int, int]], max_steps: int = 1000
     ) -> List[Tuple[List[Tuple[int, int]], str]]: ...
     def basin_segmentation(self) -> Dict[str, Any]: ...
+    def persistence_0d_sublevel(self, connectivity: int = 4) -> List[Dict[str, Any]]: ...
+    def persistence_0d_superlevel(self, connectivity: int = 4) -> List[Dict[str, Any]]: ...
 
 def pullback_metric_2d(
-    descriptors: Float643D, dr: float = 1.0, dc: float = 1.0
+    descriptors: Float643D,
+    dr: float = 1.0,
+    dc: float = 1.0,
+    include_conditioning: bool = False,
+    inverse_reg: Optional[float] = None,
 ) -> Dict[str, Any]: ...
+
+def betti0_curve_1d(
+    coords: Float64Seq,
+    values: Float64Seq,
+    thresholds: Float64Seq,
+) -> List[int]: ...
 
 __all__: List[str]

@@ -4918,6 +4918,406 @@ impl PyGpuComputeContext {
             VersorBufferF32::from_vec_2d(flat, rows, 8)
         })
     }
+
+    /// Persistent 2D manifold grid batch op (`0=K/H, 1=pullback, 2=spectral`).
+    #[pyo3(signature = (input, out, rows, cols, dim = 1, op_code = 0, dr = 1.0, dc = 1.0, synchronize = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_manifold_grid_batch_device(
+        &self,
+        input: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        rows: u32,
+        cols: u32,
+        dim: u32,
+        op_code: u32,
+        dr: f32,
+        dc: f32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(input, out, "input vs out")?;
+        if op_code > 2 {
+            return Err(PyValueError::new_err(format!(
+                "Invalid manifold_grid_batch op_code {} (expected 0..=2)",
+                op_code
+            )));
+        }
+        if !dr.is_finite() || !dc.is_finite() || dr <= 0.0 || dc <= 0.0 {
+            return Err(PyValueError::new_err(
+                "Grid spacing dr and dc must be finite and > 0",
+            ));
+        }
+        let eff_dim = if op_code == 0 { 1usize } else { dim as usize };
+        if eff_dim == 0 {
+            return Err(PyValueError::new_err("Descriptor dim must be > 0"));
+        }
+        let total = (rows as usize)
+            .checked_mul(cols as usize)
+            .ok_or_else(|| PyValueError::new_err("Grid cell count overflow"))?;
+        let in_need = total
+            .checked_mul(eff_dim)
+            .ok_or_else(|| PyValueError::new_err("Grid input size overflow"))?;
+        let out_need = total
+            .checked_mul(4)
+            .ok_or_else(|| PyValueError::new_err("Grid output size overflow"))?;
+        let i_ref = input.borrow();
+        let o_ref = out.borrow();
+        if i_ref.__len__() < in_need || o_ref.__len__() < out_need {
+            return Err(PyValueError::new_err(format!(
+                "DeviceBufferF32 too small (in={} < {}, out={} < {})",
+                i_ref.__len__(),
+                in_need,
+                o_ref.__len__(),
+                out_need
+            )));
+        }
+        let _sync = synchronize;
+        match (self.inner.as_ref(), &i_ref.storage, &o_ref.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ib, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ig = ib
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                rt.dispatch_manifold_grid_batch_device(
+                    &ig,
+                    rows,
+                    cols,
+                    eff_dim as u32,
+                    op_code,
+                    dr,
+                    dc,
+                    &mut og,
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("manifold_grid_batch_device: {}", e)))
+            }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ib, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if total == 0 {
+                    return Ok(());
+                }
+                let n_u32 = u32::try_from(total)
+                    .map_err(|_| PyValueError::new_err("Grid cells exceed u32"))?;
+                let ig = ib
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::ManifoldGridBatchPushConstants::new(
+                    rows,
+                    cols,
+                    eff_dim as u32,
+                    op_code,
+                    dr,
+                    dc,
+                );
+                vk.execute_kernel_persistent(
+                    crate::gpu::vulkan::ComputeKernel::ManifoldGridBatch,
+                    &[&ig, &og],
+                    bytemuck::bytes_of(&pc),
+                    [n_u32.div_ceil(64), 1, 1],
+                    _sync,
+                )
+                .map_err(|e| PyValueError::new_err(format!("manifold_grid_batch_device: {}", e)))
+            }
+            (_, DeviceBufferStorage::Host { data: id }, DeviceBufferStorage::Host { data: od }) => {
+                let ig = id
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let out_mv = unsafe {
+                    std::slice::from_raw_parts_mut(og.as_mut_ptr().cast::<[f32; 4]>(), total)
+                };
+                crate::gpu::common::cpu_manifold_grid_batch_into(
+                    &ig[..in_need],
+                    rows as usize,
+                    cols as usize,
+                    eff_dim,
+                    op_code,
+                    dr,
+                    dc,
+                    out_mv,
+                )
+                .map_err(|e| PyValueError::new_err(format!("manifold_grid_batch_device: {}", e)))
+            }
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Persistent statistical-manifold Fisher-Rao / pairwise L2 batch op (`0=gauss FR, 1=cauchy FR, 2=pairwise L2`).
+    #[pyo3(signature = (a, b, out, n_a, n_b = 0, dim = 2, op_code = 0, synchronize = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_stat_latent_batch_device(
+        &self,
+        a: &Bound<'_, PyDeviceBufferF32>,
+        b: &Bound<'_, PyDeviceBufferF32>,
+        out: &Bound<'_, PyDeviceBufferF32>,
+        n_a: u32,
+        n_b: u32,
+        dim: u32,
+        op_code: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        check_no_alias(a, out, "a vs out")?;
+        check_no_alias(b, out, "b vs out")?;
+        if op_code > 2 {
+            return Err(PyValueError::new_err(format!(
+                "Invalid stat_latent_batch op_code {} (expected 0..=2)",
+                op_code
+            )));
+        }
+        let (in_a_need, in_b_need, out_need, eff_dim) = if op_code == 2 {
+            if dim == 0 {
+                return Err(PyValueError::new_err(
+                    "dim must be > 0 for pairwise Euclidean distance",
+                ));
+            }
+            (
+                (n_a as usize)
+                    .checked_mul(dim as usize)
+                    .ok_or_else(|| PyValueError::new_err("a size overflow"))?,
+                (n_b as usize)
+                    .checked_mul(dim as usize)
+                    .ok_or_else(|| PyValueError::new_err("b size overflow"))?,
+                (n_a as usize)
+                    .checked_mul(n_b as usize)
+                    .ok_or_else(|| PyValueError::new_err("out size overflow"))?,
+                dim,
+            )
+        } else {
+            let p = (n_a as usize)
+                .checked_mul(2)
+                .ok_or_else(|| PyValueError::new_err("pair input overflow"))?;
+            (p, p, n_a as usize, 2)
+        };
+        let a_ref = a.borrow();
+        let b_ref = b.borrow();
+        let o_ref = out.borrow();
+        if a_ref.__len__() < in_a_need || b_ref.__len__() < in_b_need || o_ref.__len__() < out_need
+        {
+            return Err(PyValueError::new_err(format!(
+                "DeviceBufferF32 too small (a={} < {}, b={} < {}, out={} < {})",
+                a_ref.__len__(),
+                in_a_need,
+                b_ref.__len__(),
+                in_b_need,
+                o_ref.__len__(),
+                out_need
+            )));
+        }
+        let _sync = synchronize;
+        match (
+            self.inner.as_ref(),
+            &a_ref.storage,
+            &b_ref.storage,
+            &o_ref.storage,
+        ) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ab, .. },
+                DeviceBufferStorage::Cuda { buf: bb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                if std::ptr::eq(ab, bb) {
+                    rt.dispatch_stat_latent_batch_device(
+                        &ag, &ag, n_a, n_b, eff_dim, op_code, &mut og, _sync,
+                    )
+                } else {
+                    let bg = bb
+                        .lock()
+                        .map_err(|_| PyValueError::new_err("Device buffer mutex poisoned"))?;
+                    rt.dispatch_stat_latent_batch_device(
+                        &ag, &bg, n_a, n_b, eff_dim, op_code, &mut og, _sync,
+                    )
+                }
+                .map_err(|e| PyValueError::new_err(format!("stat_latent_batch_device: {}", e)))
+            }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ab, .. },
+                DeviceBufferStorage::Vulkan { buf: bb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if out_need == 0 {
+                    return Ok(());
+                }
+                let n_out_u32 = u32::try_from(out_need)
+                    .map_err(|_| PyValueError::new_err("Output elements exceed u32"))?;
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::StatLatentBatchPushConstants::new(
+                    n_a, n_b, eff_dim, op_code,
+                );
+                if std::ptr::eq(ab, bb) {
+                    vk.execute_kernel_persistent(
+                        crate::gpu::vulkan::ComputeKernel::StatLatentBatch,
+                        &[&ag, &ag, &og],
+                        bytemuck::bytes_of(&pc),
+                        [n_out_u32.div_ceil(64), 1, 1],
+                        _sync,
+                    )
+                } else {
+                    let bg = bb
+                        .lock()
+                        .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                    vk.execute_kernel_persistent(
+                        crate::gpu::vulkan::ComputeKernel::StatLatentBatch,
+                        &[&ag, &bg, &og],
+                        bytemuck::bytes_of(&pc),
+                        [n_out_u32.div_ceil(64), 1, 1],
+                        _sync,
+                    )
+                }
+                .map_err(|e| PyValueError::new_err(format!("stat_latent_batch_device: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: ad },
+                DeviceBufferStorage::Host { data: bd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let ag = ad
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                if std::ptr::eq(ad, bd) {
+                    crate::gpu::common::cpu_stat_latent_batch_into(
+                        &ag[..in_a_need],
+                        &ag[..in_b_need],
+                        n_a as usize,
+                        n_b as usize,
+                        eff_dim as usize,
+                        op_code,
+                        &mut og[..out_need],
+                    )
+                } else {
+                    let bg = bd
+                        .lock()
+                        .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                    crate::gpu::common::cpu_stat_latent_batch_into(
+                        &ag[..in_a_need],
+                        &bg[..in_b_need],
+                        n_a as usize,
+                        n_b as usize,
+                        eff_dim as usize,
+                        op_code,
+                        &mut og[..out_need],
+                    )
+                }
+                .map_err(|e| PyValueError::new_err(format!("stat_latent_batch_device: {}", e)))
+            }
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// Dispatches NaN-masked 2D curvature (`0`), pullback metric (`1`), or spectral conditioning (`2`).
+    /// Accepts a C-contiguous flat 1D `float32` buffer of length `rows*cols` (`op=0`) or `rows*cols*dim` (`op=1,2`).
+    #[pyo3(signature = (input, rows, cols, dim = 1, op_code = 0, dr = 1.0, dc = 1.0))]
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_manifold_grid_batch(
+        &self,
+        py: Python<'_>,
+        input: &Bound<'_, PyAny>,
+        rows: usize,
+        cols: usize,
+        dim: usize,
+        op_code: u32,
+        dr: f32,
+        dc: f32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_1d(py, input, |in_flat| {
+            let res = self
+                .inner
+                .dispatch_manifold_grid_batch(in_flat, rows, cols, dim, op_code, dr, dc)
+                .map_err(|e| PyValueError::new_err(format!("manifold_grid_batch failed: {}", e)))?;
+            let mut flat = Vec::with_capacity(res.len() * 4);
+            for v in res {
+                flat.extend_from_slice(&v);
+            }
+            VersorBufferF32::from_vec_2d(flat, rows * cols, 4)
+        })
+    }
+
+    /// Dispatches Fisher-Rao Gaussian (`0`), Fisher-Rao Cauchy (`1`), or pairwise Euclidean L2 (`2`).
+    /// For `op_code` `0`/`1`, `a` and `b` are `[N, 2]` (or flat `[2*N]`) and output is `[N]`.
+    /// For `op_code` `2`, `a` is `[n_a, dim]`, `b` is `[n_b, dim]` (defaults to `a`), and output is `[n_a, n_b]`.
+    #[pyo3(signature = (a, b = None, op_code = 0))]
+    fn dispatch_stat_latent_batch(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: Option<&Bound<'_, PyAny>>,
+        op_code: u32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_2d(py, a, |a_flat, n_a, dim_a| {
+            if let Some(b_obj) = b {
+                with_f32_slice_2d(py, b_obj, |b_flat, n_b, dim_b| {
+                    if dim_a != dim_b {
+                        return Err(PyValueError::new_err(format!(
+                            "Feature dimension mismatch (a={}, b={})",
+                            dim_a, dim_b
+                        )));
+                    }
+                    let out = self
+                        .inner
+                        .dispatch_stat_latent_batch(a_flat, b_flat, n_a, n_b, dim_a, op_code)
+                        .map_err(|e| {
+                            PyValueError::new_err(format!("stat_latent_batch failed: {}", e))
+                        })?;
+                    if op_code == 2 {
+                        VersorBufferF32::from_vec_2d(out, n_a, n_b)
+                    } else {
+                        Ok(VersorBufferF32::from_vec_1d(out))
+                    }
+                })
+            } else if op_code == 2 {
+                let out = self
+                    .inner
+                    .dispatch_stat_latent_batch(a_flat, a_flat, n_a, n_a, dim_a, 2)
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("stat_latent_batch failed: {}", e))
+                    })?;
+                VersorBufferF32::from_vec_2d(out, n_a, n_a)
+            } else {
+                Err(PyValueError::new_err(
+                    "Second argument 'b' is required for Fisher-Rao pair op_code 0 or 1",
+                ))
+            }
+        })
+    }
 }
 
 // ============================================================================
