@@ -18,6 +18,21 @@ class VersorBufferF32:
     def tolist(self) -> Any: ...
     def tobytes(self) -> bytes: ...
 
+class VersorBufferF64:
+    shape: Tuple[int, ...]
+    ndim: int
+    size: int
+    dtype: str
+    nbytes: int
+    __array_interface__: Dict[str, Any]
+    def __len__(self) -> int: ...
+    def __getitem__(self, index: Any) -> Any: ...
+    def __iter__(self) -> Any: ...
+    def tolist(self) -> Any: ...
+    def tobytes(self) -> bytes: ...
+
+class QuirePrecisionError(ArithmeticError): ...
+
 class VersorBufferI32:
     shape: Tuple[int, ...]
     ndim: int
@@ -268,6 +283,30 @@ class PoincarePoint64:
         points: Sequence["PoincarePoint64"],
         weights: Optional[Sequence[float]] = None,
     ) -> "PoincarePoint64": ...
+    @classmethod
+    def exp_map_zero(cls, tangent: Sequence[float]) -> "PoincarePoint64": ...
+    def log_map_zero(self) -> List[float]: ...
+    def log_map(self, other: "PoincarePoint64") -> List[float]: ...
+    def exp_map(self, tangent: Sequence[float]) -> "PoincarePoint64": ...
+    def geodesic_arc(
+        self, other: "PoincarePoint64", num_steps: int
+    ) -> List["PoincarePoint64"]: ...
+    @classmethod
+    def karcher_mean(
+        cls,
+        points: Sequence["PoincarePoint64"],
+        weights: Sequence[float],
+        tol: float = 1e-12,
+        max_iter: int = 32,
+    ) -> "PoincarePoint64": ...
+    @classmethod
+    def karcher_mean_with_report(
+        cls,
+        points: Sequence["PoincarePoint64"],
+        weights: Sequence[float],
+        tol: float = 1e-12,
+        max_iter: int = 32,
+    ) -> Dict[str, Any]: ...
 
 class CayleyKleinSpace:
     tau: float
@@ -516,3 +555,7 @@ class GpuComputeContext:
     def dispatch_quant_lattice_batch(self, input: Float2D, op_code: int = 0) -> VersorBufferF32: ...
 
 UniversalComputeContext = GpuComputeContext
+
+stat_manifold: Any
+manifold_grid: Any
+latent_geometry: Any

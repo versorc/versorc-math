@@ -56,6 +56,39 @@ pub struct GridDerivatives2D {
     pub d_rr: Vec<f64>,
     pub d_rc: Vec<f64>,
     pub d_cc: Vec<f64>,
+    /// True where both first derivatives used symmetric central differences (`O(h^2)`).
+    pub is_interior_stencil: Vec<bool>,
+}
+
+/// Streamline coordinate sequence paired with its explicit termination reason.
+pub type FlowPathWithStatus = (Vec<(usize, usize)>, FlowTermination);
+
+/// Explicit termination reason for a discrete steepest-descent streamline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowTermination {
+    /// Stopped at a local minimum with no strictly lower 8-neighbor.
+    MinimumReached,
+    /// Stopped at a grid/mask boundary minimum (adjacent to out-of-bounds or `NaN` cell).
+    HitBoundary,
+    /// Exhausted `max_steps` transitions before reaching a local minimum.
+    MaxSteps,
+    /// Seed coordinate lay on a masked (`NaN`/non-finite) cell.
+    MaskedSeed,
+    /// Revisited a previously visited cell during descent.
+    CycleDetected,
+}
+
+impl FlowTermination {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MinimumReached => "minimum_reached",
+            Self::HitBoundary => "hit_boundary",
+            Self::MaxSteps => "max_steps",
+            Self::MaskedSeed => "masked_seed",
+            Self::CycleDetected => "cycle_detected",
+        }
+    }
 }
 
 /// Gaussian (`K`) and Mean (`H`) curvature fields on a 2D Monge patch `(r, c, phi(r, c))`.
@@ -165,6 +198,7 @@ impl ManifoldGrid2D {
         let mut d_rr = vec![f64::NAN; n];
         let mut d_rc = vec![f64::NAN; n];
         let mut d_cc = vec![f64::NAN; n];
+        let mut is_interior_stencil = vec![false; n];
 
         let inv_dr = 1.0 / self.dr;
         let inv_dc = 1.0 / self.dc;
@@ -181,25 +215,40 @@ impl ManifoldGrid2D {
                     continue;
                 };
 
-                match (self.get_finite(ri - 1, ci), self.get_finite(ri + 1, ci)) {
+                let central_r = match (self.get_finite(ri - 1, ci), self.get_finite(ri + 1, ci)) {
                     (Some(rm), Some(rp)) => {
                         d_r[k] = 0.5 * (rp - rm) * inv_dr;
                         d_rr[k] = (rp - 2.0 * center + rm) * inv_dr2;
+                        true
                     }
-                    (None, Some(rp)) => d_r[k] = (rp - center) * inv_dr,
-                    (Some(rm), None) => d_r[k] = (center - rm) * inv_dr,
-                    (None, None) => {}
-                }
+                    (None, Some(rp)) => {
+                        d_r[k] = (rp - center) * inv_dr;
+                        false
+                    }
+                    (Some(rm), None) => {
+                        d_r[k] = (center - rm) * inv_dr;
+                        false
+                    }
+                    (None, None) => false,
+                };
 
-                match (self.get_finite(ri, ci - 1), self.get_finite(ri, ci + 1)) {
+                let central_c = match (self.get_finite(ri, ci - 1), self.get_finite(ri, ci + 1)) {
                     (Some(cm), Some(cp)) => {
                         d_c[k] = 0.5 * (cp - cm) * inv_dc;
                         d_cc[k] = (cp - 2.0 * center + cm) * inv_dc2;
+                        true
                     }
-                    (None, Some(cp)) => d_c[k] = (cp - center) * inv_dc,
-                    (Some(cm), None) => d_c[k] = (center - cm) * inv_dc,
-                    (None, None) => {}
-                }
+                    (None, Some(cp)) => {
+                        d_c[k] = (cp - center) * inv_dc;
+                        false
+                    }
+                    (Some(cm), None) => {
+                        d_c[k] = (center - cm) * inv_dc;
+                        false
+                    }
+                    (None, None) => false,
+                };
+                is_interior_stencil[k] = central_r && central_c;
 
                 if let (Some(pp), Some(pm), Some(mp), Some(mm)) = (
                     self.get_finite(ri + 1, ci + 1),
@@ -220,6 +269,7 @@ impl ManifoldGrid2D {
             d_rr,
             d_rc,
             d_cc,
+            is_interior_stencil,
         }
     }
 
@@ -298,6 +348,63 @@ impl ManifoldGrid2D {
         best
     }
 
+    fn touches_mask_or_boundary(&self, r: usize, c: usize) -> bool {
+        let ri = r as isize;
+        let ci = c as isize;
+        for dr_i in -1isize..=1 {
+            for dc_i in -1isize..=1 {
+                if dr_i == 0 && dc_i == 0 {
+                    continue;
+                }
+                if self.get_finite(ri + dr_i, ci + dc_i).is_none() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Traces steepest-descent paths from each seed `(r, c)` and returns explicit termination
+    /// reasons (`MinimumReached`, `HitBoundary`, `MaxSteps`, `MaskedSeed`, `CycleDetected`).
+    pub fn gradient_flow_paths_with_status(
+        &self,
+        seeds: &[(usize, usize)],
+        max_steps: usize,
+    ) -> Result<Vec<FlowPathWithStatus>, ManifoldGridError> {
+        let mut results = Vec::with_capacity(seeds.len());
+        for &(sr, sc) in seeds {
+            if sr >= self.rows || sc >= self.cols {
+                return Err(ManifoldGridError::OutOfBounds { r: sr, c: sc });
+            }
+            if self.get_finite(sr as isize, sc as isize).is_none() {
+                results.push((Vec::new(), FlowTermination::MaskedSeed));
+                continue;
+            }
+            let mut path = vec![(sr, sc)];
+            let (mut r, mut c) = (sr, sc);
+            let mut status = FlowTermination::MaxSteps;
+            for _ in 0..max_steps {
+                let Some((nr, nc)) = self.steepest_descent_neighbor(r, c) else {
+                    status = if self.touches_mask_or_boundary(r, c) {
+                        FlowTermination::HitBoundary
+                    } else {
+                        FlowTermination::MinimumReached
+                    };
+                    break;
+                };
+                if path.contains(&(nr, nc)) {
+                    status = FlowTermination::CycleDetected;
+                    break;
+                }
+                path.push((nr, nc));
+                r = nr;
+                c = nc;
+            }
+            results.push((path, status));
+        }
+        Ok(results)
+    }
+
     /// Traces steepest-descent paths from each seed `(r, c)` until a local minimum is reached
     /// or `max_steps` transitions are taken.
     pub fn gradient_flow_paths(
@@ -305,28 +412,8 @@ impl ManifoldGrid2D {
         seeds: &[(usize, usize)],
         max_steps: usize,
     ) -> Result<Vec<Vec<(usize, usize)>>, ManifoldGridError> {
-        let mut paths = Vec::with_capacity(seeds.len());
-        for &(sr, sc) in seeds {
-            if sr >= self.rows || sc >= self.cols {
-                return Err(ManifoldGridError::OutOfBounds { r: sr, c: sc });
-            }
-            if self.get_finite(sr as isize, sc as isize).is_none() {
-                paths.push(Vec::new());
-                continue;
-            }
-            let mut path = vec![(sr, sc)];
-            let (mut r, mut c) = (sr, sc);
-            for _ in 0..max_steps {
-                let Some((nr, nc)) = self.steepest_descent_neighbor(r, c) else {
-                    break;
-                };
-                path.push((nr, nc));
-                r = nr;
-                c = nc;
-            }
-            paths.push(path);
-        }
-        Ok(paths)
+        self.gradient_flow_paths_with_status(seeds, max_steps)
+            .map(|res| res.into_iter().map(|(path, _)| path).collect())
     }
 
     /// Segments all finite grid cells into basins of attraction under 8-neighbor steepest descent.

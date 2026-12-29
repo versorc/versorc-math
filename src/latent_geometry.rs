@@ -47,6 +47,8 @@ pub enum LatentGeometryError {
     DegenerateInput,
     /// Invalid `k` for kNN recall or insufficient points for 4-point Gromov hyperbolicity.
     InvalidParameter,
+    /// Matrix is genuinely indefinite (negative eigenvalue exceeds relative PSD tolerance).
+    NonPsdMatrix,
     /// Propagated error from `stat_manifold`.
     Manifold(StatManifoldError),
 }
@@ -67,6 +69,12 @@ impl fmt::Display for LatentGeometryError {
             Self::NonFiniteInput => write!(f, "input contains NaN or Inf"),
             Self::DegenerateInput => write!(f, "input has zero norm or zero variance"),
             Self::InvalidParameter => write!(f, "invalid parameter for geometric probe"),
+            Self::NonPsdMatrix => {
+                write!(
+                    f,
+                    "matrix is not positive semidefinite beyond relative floating-point tolerance"
+                )
+            }
             Self::Manifold(e) => write!(f, "stat_manifold error: {e}"),
         }
     }
@@ -80,7 +88,11 @@ impl From<StatManifoldError> for LatentGeometryError {
     }
 }
 
-/// Result of Roy & Vetterli (2007) spectral entropy and effective rank computation.
+/// Result of von Neumann covariance spectral entropy and effective rank computation.
+///
+/// Convention note: uses **covariance eigenvalues** `p_i = lambda_i / sum lambda_j`
+/// (satisfying `1 <= stable_rank <= renyi2_rank <= effective_rank <= rank`), NOT the
+/// singular-value convention `sigma_i / sum sigma_j` of the original Roy & Vetterli (2007) paper.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectiveRankReport {
     /// von Neumann entropy `H = -sum p_i ln(p_i)` over normalized positive eigenvalues.
@@ -91,6 +103,10 @@ pub struct EffectiveRankReport {
     pub ambient_rank: usize,
     /// Ratio `effective_rank / ambient_rank`.
     pub utilization_ratio: f64,
+    /// True when Randomized SVD was used instead of exact Jacobi EVD.
+    pub is_approx: bool,
+    /// Fraction of Frobenius energy outside the captured Randomized SVD subspace (`None` when exact).
+    pub rsvd_tail_energy_ratio: Option<f64>,
 }
 
 /// Computes spectral entropy and effective rank directly from non-negative eigenvalues.
@@ -127,6 +143,8 @@ pub fn effective_rank_from_eigenvalues(
         effective_rank: d_eff,
         ambient_rank: ambient,
         utilization_ratio: d_eff / (ambient as f64),
+        is_approx: false,
+        rsvd_tail_energy_ratio: None,
     })
 }
 
@@ -171,11 +189,11 @@ pub fn jacobi_symmetric_eigenpairs(
         }
     }
 
-    let diag_scale = (0..m)
-        .map(|i| a[i * m + i].abs())
-        .fold(0.0f64, f64::max)
-        .max(1.0);
-    let abs_tol = tol * diag_scale;
+    let scale = a.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    if scale == 0.0 {
+        return Ok((vec![0.0; m], v));
+    }
+    let abs_tol = tol * scale;
 
     for _ in 0..max_sweeps {
         let mut max_off = 0.0f64;
@@ -279,11 +297,11 @@ pub fn jacobi_symmetric_eigenvalues(
         }
     }
 
-    let diag_scale = (0..m)
-        .map(|i| a[i * m + i].abs())
-        .fold(0.0f64, f64::max)
-        .max(1.0);
-    let abs_tol = tol * diag_scale;
+    let scale = a.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    if scale == 0.0 {
+        return Ok(vec![0.0; m]);
+    }
+    let abs_tol = tol * scale;
 
     for _ in 0..max_sweeps {
         let mut max_off = 0.0f64;
@@ -391,8 +409,24 @@ fn splitmix64_next(state: &mut u64) -> u64 {
 }
 
 /// Modified Gram-Schmidt orthonormalization with two-pass reorthogonalization on columns
-/// stored in row-major `[n_rows, n_cols]`.
+/// stored in row-major `[n_rows, n_cols]`, using a scale-relative drop threshold.
 fn mgs_reorth_cols(q: &mut [f64], n_rows: usize, n_cols: usize) -> usize {
+    let mut col_scale = 0.0f64;
+    for j in 0..n_cols {
+        let mut n2 = 0.0f64;
+        for r in 0..n_rows {
+            let v = q[r * n_cols + j];
+            n2 += v * v;
+        }
+        let n = n2.sqrt();
+        if n > col_scale {
+            col_scale = n;
+        }
+    }
+    if col_scale == 0.0 {
+        return 0;
+    }
+    let drop_tol = 1e-12 * col_scale;
     let mut kept = 0usize;
     for j in 0..n_cols {
         for _pass in 0..2 {
@@ -412,7 +446,7 @@ fn mgs_reorth_cols(q: &mut [f64], n_rows: usize, n_cols: usize) -> usize {
             norm_sq += v * v;
         }
         let norm = norm_sq.sqrt();
-        if norm > 1e-12 {
+        if norm > drop_tol {
             let inv = 1.0 / norm;
             for r in 0..n_rows {
                 q[r * n_cols + kept] = q[r * n_cols + j] * inv;
@@ -535,10 +569,60 @@ pub fn randomized_svd_eigenvalues(
     Ok(evals)
 }
 
+/// Configurable Randomized SVD effective-rank computation reporting `is_approx = true`
+/// and `rsvd_tail_energy_ratio` so flat spectra are never underestimated silently.
+pub fn effective_rank_from_activations_rsvd(
+    activations: &[f32],
+    n_samples: usize,
+    dim: usize,
+    target_rank: usize,
+    oversample: usize,
+    power_iters: usize,
+    seed: u64,
+) -> Result<EffectiveRankReport, LatentGeometryError> {
+    if n_samples == 0 || dim == 0 || target_rank == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    let expected = n_samples.saturating_mul(dim);
+    if activations.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: activations.len(),
+        });
+    }
+    if activations.iter().any(|x| !x.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+    let centered = center_activations_f64(activations, n_samples, dim);
+    let frob_sq: f64 = centered.iter().map(|&v| v * v).sum();
+    if frob_sq <= 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    let evals = randomized_svd_eigenvalues(
+        &centered,
+        n_samples,
+        dim,
+        target_rank,
+        oversample,
+        power_iters,
+        seed,
+    )?;
+    let clamped: Vec<f64> = evals.into_iter().map(|e| e.max(0.0)).collect();
+    let captured: f64 = clamped.iter().sum();
+    let tail_ratio = ((frob_sq - captured).max(0.0)) / frob_sq;
+    let mut rep = effective_rank_from_eigenvalues(&clamped)?;
+    rep.ambient_rank = n_samples.min(dim);
+    rep.utilization_ratio = rep.effective_rank / (rep.ambient_rank as f64);
+    rep.is_approx = true;
+    rep.rsvd_tail_energy_ratio = Some(tail_ratio);
+    Ok(rep)
+}
+
 /// Computes spectral entropy and effective rank from row-major activations `[n_samples, dim]`.
 /// Uses exact Jacobi EVD on the smaller of Gram (`n x n`) or covariance (`dim x dim`) when
 /// `min(n_samples, dim) <= EXACT_JACOBI_THRESHOLD`, and automatically dispatches to
-/// deterministic Randomized SVD (`k=64, oversample=16, power_iters=2`) above that threshold.
+/// deterministic Randomized SVD (`k=64, oversample=16, power_iters=2`) above that threshold
+/// while setting `is_approx = true` and `rsvd_tail_energy_ratio`.
 pub fn effective_rank_from_activations(
     activations: &[f32],
     n_samples: usize,
@@ -557,11 +641,20 @@ pub fn effective_rank_from_activations(
     if activations.iter().any(|x| !x.is_finite()) {
         return Err(LatentGeometryError::NonFiniteInput);
     }
+    if n_samples.min(dim) > EXACT_JACOBI_THRESHOLD {
+        return effective_rank_from_activations_rsvd(
+            activations,
+            n_samples,
+            dim,
+            64,
+            16,
+            2,
+            0x5EED_CAFE_BA5E_1234,
+        );
+    }
 
     let centered = center_activations_f64(activations, n_samples, dim);
-    let evals = if n_samples.min(dim) > EXACT_JACOBI_THRESHOLD {
-        randomized_svd_eigenvalues(&centered, n_samples, dim, 64, 16, 2, 0x5EED_CAFE_BA5E_1234)?
-    } else if n_samples <= dim {
+    let evals = if n_samples <= dim {
         let gram = gram_from_f64(&centered, n_samples, dim);
         jacobi_symmetric_eigenvalues(&gram, n_samples, 1e-12, 64)?
     } else {
@@ -595,6 +688,10 @@ pub struct FastSpectralRankReport {
     pub renyi2_rank: f64,
     pub frobenius_sq: f64,
     pub spectral_norm_sq: f64,
+    /// True when `renyi2_rank` used the stochastic Hutchinson Rademacher estimator.
+    pub is_approx: bool,
+    /// Sample standard error of the Hutchinson `Tr(G^2)` estimate (`None` when exact).
+    pub renyi2_std_err: Option<f64>,
 }
 
 /// Computes `stable_rank = ||A||_F^2 / ||A||_2^2` (via deterministic power iteration) and
@@ -676,8 +773,8 @@ pub fn fast_spectral_ranks(
     let stable_rank = (frob_sq / sigma_sq).max(1.0);
 
     // Renyi-2 rank = (Tr G)^2 / Tr(G^2). Note Tr(G) == ||A||_F^2.
-    let tr_g2 = if n_samples.min(dim) <= EXACT_JACOBI_THRESHOLD {
-        if n_samples <= dim {
+    let (tr_g2, is_approx, renyi2_std_err) = if n_samples.min(dim) <= EXACT_JACOBI_THRESHOLD {
+        let exact = if n_samples <= dim {
             let g = gram_from_f64(&a, n_samples, dim);
             g.iter().map(|&x| x * x).sum::<f64>()
         } else {
@@ -701,11 +798,12 @@ pub fn fast_spectral_ranks(
                 }
             }
             s
-        }
+        };
+        (exact, false, None)
     } else {
         // Hutchinson Rademacher estimator: E[||A^T A w||_2^2] == Tr((A^T A)^2).
         let probes = sketch_probes.max(1);
-        let mut est = 0.0f64;
+        let mut samples = Vec::with_capacity(probes);
         let mut w = vec![0.0f64; dim];
         let mut aw = vec![0.0f64; n_samples];
         let mut ataw = vec![0.0f64; dim];
@@ -733,9 +831,23 @@ pub fn fast_spectral_ranks(
                     ataw[c] += ar * row[c];
                 }
             }
-            est += ataw.iter().map(|&x| x * x).sum::<f64>();
+            samples.push(ataw.iter().map(|&x| x * x).sum::<f64>());
         }
-        est / (probes as f64)
+        let mean = samples.iter().sum::<f64>() / (probes as f64);
+        let se = if probes >= 2 {
+            let var = samples
+                .iter()
+                .map(|&x| {
+                    let d = x - mean;
+                    d * d
+                })
+                .sum::<f64>()
+                / ((probes - 1) as f64);
+            Some((var / (probes as f64)).sqrt())
+        } else {
+            None
+        };
+        (mean, true, se)
     };
 
     let renyi2_rank = if tr_g2 > 0.0 {
@@ -749,6 +861,8 @@ pub fn fast_spectral_ranks(
         renyi2_rank,
         frobenius_sq: frob_sq,
         spectral_norm_sq: sigma_sq,
+        is_approx,
+        renyi2_std_err,
     })
 }
 
@@ -1053,6 +1167,81 @@ pub fn linear_cka(
     Ok((kl / denom).clamp(0.0, 1.0))
 }
 
+/// Unbiased Linear CKA using the Song et al. (2012) / Lange et al. (2023) `HSIC_1` estimator
+/// over hollow Gram matrices (`diag = 0`, requires `n_samples >= 4`).
+/// Eliminates the finite-sample `D >> N` upward bias of classical biased CKA.
+/// Not clamped to `[0, 1]` so independent null controls remain centered around `0.0`.
+pub fn linear_cka_unbiased(
+    x: &[f32],
+    y: &[f32],
+    n_samples: usize,
+    dim_a: usize,
+    dim_b: usize,
+) -> Result<f64, LatentGeometryError> {
+    if n_samples < 4 || dim_a == 0 || dim_b == 0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    if x.len() != n_samples.saturating_mul(dim_a) {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: n_samples * dim_a,
+            got: x.len(),
+        });
+    }
+    if y.len() != n_samples.saturating_mul(dim_b) {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: n_samples * dim_b,
+            got: y.len(),
+        });
+    }
+    if x.iter().any(|v| !v.is_finite()) || y.iter().any(|v| !v.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+
+    let xc = center_activations_f64(x, n_samples, dim_a);
+    let yc = center_activations_f64(y, n_samples, dim_b);
+    let mut k = gram_from_f64(&xc, n_samples, dim_a);
+    let mut l = gram_from_f64(&yc, n_samples, dim_b);
+    for i in 0..n_samples {
+        k[i * n_samples + i] = 0.0;
+        l[i * n_samples + i] = 0.0;
+    }
+
+    let hsic1 = |a: &[f64], b: &[f64]| -> f64 {
+        let nf = n_samples as f64;
+        let mut tr_ab = 0.0f64;
+        let mut row_a = vec![0.0f64; n_samples];
+        let mut row_b = vec![0.0f64; n_samples];
+        for i in 0..n_samples {
+            let mut sa = 0.0f64;
+            let mut sb = 0.0f64;
+            let base = i * n_samples;
+            for j in 0..n_samples {
+                let aij = a[base + j];
+                let bij = b[base + j];
+                tr_ab += aij * bij;
+                sa += aij;
+                sb += bij;
+            }
+            row_a[i] = sa;
+            row_b[i] = sb;
+        }
+        let sum_a: f64 = row_a.iter().sum();
+        let sum_b: f64 = row_b.iter().sum();
+        let one_ab_one: f64 = row_a.iter().zip(&row_b).map(|(&sa, &sb)| sa * sb).sum();
+        let term2 = (sum_a * sum_b) / ((nf - 1.0) * (nf - 2.0));
+        let term3 = (2.0 * one_ab_one) / (nf - 2.0);
+        (tr_ab + term2 - term3) / (nf * (nf - 3.0))
+    };
+
+    let h_kl = hsic1(&k, &l);
+    let h_kk = hsic1(&k, &k);
+    let h_ll = hsic1(&l, &l);
+    if h_kk <= 0.0 || h_ll <= 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    Ok(h_kl / (h_kk * h_ll).sqrt())
+}
+
 /// Computes Pearson correlation between the strict upper triangles of two `n x n` distance matrices.
 pub fn distance_matrix_correlation(
     d1: &[f64],
@@ -1115,6 +1304,8 @@ pub struct GromovHyperbolicityReport {
     pub delta_relative: f64,
     /// Number of quadruples evaluated.
     pub num_quadruples: usize,
+    /// True when random quadruple sampling was used (`delta_max` is then a lower-bound estimate).
+    pub sampled: bool,
 }
 
 /// Evaluates Gromov's four-point delta-hyperbolicity condition on an `n x n` distance matrix.
@@ -1171,8 +1362,9 @@ pub fn gromov_delta_hyperbolicity(
 
     let mut delta_max = 0.0f64;
     let mut count = 0usize;
+    let sampled = total_quads > (max_quadruples as u128);
 
-    if total_quads <= (max_quadruples as u128) {
+    if !sampled {
         for a in 0..n_samples {
             for b in (a + 1)..n_samples {
                 for c in (b + 1)..n_samples {
@@ -1219,7 +1411,27 @@ pub fn gromov_delta_hyperbolicity(
         diameter: diam,
         delta_relative: (2.0 * delta_max) / diam,
         num_quadruples: count,
+        sampled,
     })
+}
+
+/// Explicit heuristic thresholds for `analyze_layer_trajectory_with_config`.
+/// These are caller-chosen decision thresholds, not universal mathematical constants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrajectoryConfig {
+    pub vel_tol: f64,
+    pub patience: usize,
+    pub angle_tol: f64,
+}
+
+impl Default for TrajectoryConfig {
+    fn default() -> Self {
+        Self {
+            vel_tol: 0.25,
+            patience: 2,
+            angle_tol: 0.35,
+        }
+    }
 }
 
 /// Summary of layer-wise attractor convergence and topological shortcut candidates.
@@ -1234,6 +1446,14 @@ pub struct LayerAttractorReport {
     pub low_curvature_spans: Vec<(usize, usize)>,
     /// Transition indices sorted descending by `v_FR(l) * (1.0 + |turning_angle|)` for precision routing.
     pub precision_priority: Vec<(usize, f64)>,
+}
+
+/// Analyzes a layer-depth `FisherTrajectory64` using explicit `TrajectoryConfig` thresholds.
+pub fn analyze_layer_trajectory_with_config(
+    traj: &FisherTrajectory64,
+    config: &TrajectoryConfig,
+) -> LayerAttractorReport {
+    analyze_layer_trajectory(traj, config.vel_tol, config.patience, config.angle_tol)
 }
 
 /// Analyzes a layer-depth `FisherTrajectory64` for early exits, low-curvature fusion blocks,
@@ -1330,8 +1550,13 @@ pub fn bures_wasserstein_distance_sq(
         });
     }
     let (evals_a, vecs_a) = jacobi_symmetric_eigenpairs(a, m, 1e-12, 64)?;
+    let scale_a = evals_a.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    let tol_a = 1e-10 * scale_a.max(f64::EPSILON);
     let mut sqrt_ea = vec![0.0f64; m];
     for i in 0..m {
+        if evals_a[i] < -tol_a {
+            return Err(LatentGeometryError::NonPsdMatrix);
+        }
         sqrt_ea[i] = evals_a[i].max(0.0).sqrt();
     }
 
@@ -1348,7 +1573,15 @@ pub fn bures_wasserstein_distance_sq(
         }
     }
 
-    // tmp = A^{1/2} * B, mid = tmp * A^{1/2}.
+    // Verify B is PSD (via symmetric eigenvalues) before forming A^{1/2} B A^{1/2}.
+    let evals_b = jacobi_symmetric_eigenvalues(b, m, 1e-12, 64)?;
+    let scale_b = evals_b.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    let tol_b = 1e-10 * scale_b.max(f64::EPSILON);
+    if evals_b.iter().any(|&e| e < -tol_b) {
+        return Err(LatentGeometryError::NonPsdMatrix);
+    }
+
+    // tmp = A^{1/2} * B, mid = 0.5 * (tmp * A^{1/2} + (tmp * A^{1/2})^T).
     let mut tmp = vec![0.0f64; expected];
     for i in 0..m {
         for j in 0..m {
@@ -1359,23 +1592,50 @@ pub fn bures_wasserstein_distance_sq(
             tmp[i * m + j] = s;
         }
     }
-    let mut mid = vec![0.0f64; expected];
+    let mut mid_raw = vec![0.0f64; expected];
     for i in 0..m {
-        for j in i..m {
+        for j in 0..m {
             let mut s = 0.0f64;
             for k in 0..m {
                 s += tmp[i * m + k] * a_sqrt[k * m + j];
             }
-            mid[i * m + j] = s;
-            mid[j * m + i] = s;
+            mid_raw[i * m + j] = s;
+        }
+    }
+    let mut mid = vec![0.0f64; expected];
+    for i in 0..m {
+        mid[i * m + i] = mid_raw[i * m + i];
+        for j in (i + 1)..m {
+            let sym = 0.5 * (mid_raw[i * m + j] + mid_raw[j * m + i]);
+            mid[i * m + j] = sym;
+            mid[j * m + i] = sym;
         }
     }
 
     let evals_mid = jacobi_symmetric_eigenvalues(&mid, m, 1e-12, 64)?;
+    let scale_mid = evals_mid.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    let tol_mid = 1e-10 * scale_mid.max(f64::EPSILON);
+    // Discard null-mode rounding dust (O(m * eps_mach)) before sqrt so sqrt(1e-16) = 1e-8
+    // cannot accumulate across rank-deficient null spaces to exceed 0.5 * (Tr(A) + Tr(B)).
+    let null_eig_floor = (m as f64) * 64.0 * f64::EPSILON * scale_mid;
+    let mut tr_sqrt = 0.0f64;
+    for &e in &evals_mid {
+        if e < -tol_mid {
+            return Err(LatentGeometryError::NonPsdMatrix);
+        }
+        if e > null_eig_floor {
+            tr_sqrt += e.sqrt();
+        }
+    }
     let tr_a: f64 = (0..m).map(|i| a[i * m + i]).sum();
     let tr_b: f64 = (0..m).map(|i| b[i * m + i]).sum();
-    let tr_sqrt: f64 = evals_mid.iter().map(|&e| e.max(0.0).sqrt()).sum();
-    Ok((tr_a + tr_b - 2.0 * tr_sqrt).max(0.0))
+    let d_sq_raw = tr_a + tr_b - 2.0 * tr_sqrt;
+    let trace_scale = (tr_a + tr_b).abs().max(f64::EPSILON);
+    let bw_tol = (m as f64) * 1e-8 * trace_scale;
+    if d_sq_raw < -bw_tol {
+        return Err(LatentGeometryError::NonPsdMatrix);
+    }
+    Ok(d_sq_raw.max(0.0))
 }
 
 /// Separation report distinguishing 1D sink/bias dominance from true semantic rank collapse.
@@ -1468,10 +1728,15 @@ pub fn layer_attractor_split(
     };
     let c_clamped: Vec<f64> = c_evals.into_iter().map(|e| e.max(0.0)).collect();
     let d_eff_centered = effective_rank_from_eigenvalues(&c_clamped)?.effective_rank;
-    let d_eff_deflated = if c_clamped.len() >= 2 && c_clamped[1..].iter().sum::<f64>() > 0.0 {
+    let tail_sum: f64 = if c_clamped.len() >= 2 {
+        c_clamped[1..].iter().sum()
+    } else {
+        0.0
+    };
+    let d_eff_deflated = if c_clamped.len() >= 2 && tail_sum > c_clamped[0] * 1e-12 {
         effective_rank_from_eigenvalues(&c_clamped[1..])?.effective_rank
     } else {
-        1.0
+        0.0
     };
 
     Ok(AttractorSplitReport {
@@ -1483,14 +1748,72 @@ pub fn layer_attractor_split(
     })
 }
 
+/// Helper returning row-normalized `f64` vectors (`[n_samples, dim]`), optionally mean-centered first.
+fn normalize_rows_f64(mat: &[f32], n_samples: usize, dim: usize, centered: bool) -> Vec<f64> {
+    let mut work = if centered {
+        center_activations_f64(mat, n_samples, dim)
+    } else {
+        mat.iter().map(|&v| v as f64).collect()
+    };
+    for r in 0..n_samples {
+        let row = &mut work[r * dim..(r + 1) * dim];
+        let norm = row.iter().map(|&v| v * v).sum::<f64>().sqrt();
+        if norm > 0.0 {
+            let inv = 1.0 / norm;
+            for v in row {
+                *v *= inv;
+            }
+        }
+    }
+    work
+}
+
+/// Stable great-circle angle `2 * atan2(||u - v||, ||u + v||)` between unit vectors on `S^{D-1}`.
+/// Avoids `arccos(1 - eps) ~ sqrt(2 eps)` cancellation under high cosine alignment (cone anisotropy).
+#[inline]
+fn stable_unit_angle(u: &[f64], v: &[f64]) -> f64 {
+    let mut diff_sq = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    for (&a, &b) in u.iter().zip(v) {
+        let d = a - b;
+        let s = a + b;
+        diff_sq += d * d;
+        sum_sq += s * s;
+    }
+    2.0 * diff_sq.sqrt().atan2(sum_sq.sqrt())
+}
+
+/// Pairwise stable angular distance matrix on `S^{D-1}`, optionally mean-centered first.
+fn pairwise_angular_distances(
+    activations: &[f32],
+    n_samples: usize,
+    dim: usize,
+    centered: bool,
+) -> Vec<f64> {
+    let u = normalize_rows_f64(activations, n_samples, dim, centered);
+    let mut dists = vec![0.0f64; n_samples * n_samples];
+    for i in 0..n_samples {
+        let ri = &u[i * dim..(i + 1) * dim];
+        for j in (i + 1)..n_samples {
+            let rj = &u[j * dim..(j + 1) * dim];
+            let th = stable_unit_angle(ri, rj);
+            dists[i * n_samples + j] = th;
+            dists[j * n_samples + i] = th;
+        }
+    }
+    dists
+}
+
 /// Computes discrete Lyapunov-like angular contraction rate between layers `h_curr` and `h_next`:
 /// `lambda = E[ln(theta_{l+1}(i, j) / theta_l(i, j))]` using angular distance on `S^{D-1}`.
-/// Negative values indicate contraction toward an attractor; positive values indicate divergence.
-pub fn local_contraction_rate(
+/// When `centered = true`, subtracts each layer's mean vector before normalizing to separate
+/// semantic contraction from mean-shift / cone anisotropy.
+pub fn local_contraction_rate_with_options(
     h_curr: &[f32],
     h_next: &[f32],
     n_samples: usize,
     dim: usize,
+    centered: bool,
 ) -> Result<f64, LatentGeometryError> {
     if n_samples < 2 || dim == 0 {
         return Err(LatentGeometryError::InvalidParameter);
@@ -1503,28 +1826,8 @@ pub fn local_contraction_rate(
         });
     }
 
-    let normalize_rows = |mat: &[f32]| -> Vec<f64> {
-        let mut out = vec![0.0f64; expected];
-        for r in 0..n_samples {
-            let src = &mat[r * dim..(r + 1) * dim];
-            let norm = src
-                .iter()
-                .map(|&v| (v as f64) * (v as f64))
-                .sum::<f64>()
-                .sqrt();
-            if norm > 0.0 {
-                let inv = 1.0 / norm;
-                let dst = &mut out[r * dim..(r + 1) * dim];
-                for c in 0..dim {
-                    dst[c] = (src[c] as f64) * inv;
-                }
-            }
-        }
-        out
-    };
-
-    let u0 = normalize_rows(h_curr);
-    let u1 = normalize_rows(h_next);
+    let u0 = normalize_rows_f64(h_curr, n_samples, dim, centered);
+    let u1 = normalize_rows_f64(h_next, n_samples, dim, centered);
     let mut sum_log_ratio = 0.0f64;
     let mut count = 0usize;
 
@@ -1534,14 +1837,8 @@ pub fn local_contraction_rate(
         for j in (i + 1)..n_samples {
             let b0 = &u0[j * dim..(j + 1) * dim];
             let b1 = &u1[j * dim..(j + 1) * dim];
-            let mut d0 = 0.0f64;
-            let mut d1 = 0.0f64;
-            for c in 0..dim {
-                d0 += a0[c] * b0[c];
-                d1 += a1[c] * b1[c];
-            }
-            let th0 = d0.clamp(-1.0, 1.0).acos();
-            let th1 = d1.clamp(-1.0, 1.0).acos();
+            let th0 = stable_unit_angle(a0, b0);
+            let th1 = stable_unit_angle(a1, b1);
             if th0 > 1e-9 && th1 > 1e-9 {
                 sum_log_ratio += (th1 / th0).ln();
                 count += 1;
@@ -1552,6 +1849,43 @@ pub fn local_contraction_rate(
         return Err(LatentGeometryError::DegenerateInput);
     }
     Ok(sum_log_ratio / (count as f64))
+}
+
+/// Computes discrete Lyapunov-like angular contraction rate on uncentered layer vectors.
+pub fn local_contraction_rate(
+    h_curr: &[f32],
+    h_next: &[f32],
+    n_samples: usize,
+    dim: usize,
+) -> Result<f64, LatentGeometryError> {
+    local_contraction_rate_with_options(h_curr, h_next, n_samples, dim, false)
+}
+
+/// Computes basin cohesion directly from `[n_samples, dim]` activations using angular distance
+/// on `S^{D-1}`, optionally subtracting the layer mean first to remove cone-anisotropy bias.
+pub fn basin_cohesion_from_activations(
+    activations: &[f32],
+    n_samples: usize,
+    dim: usize,
+    labels: &[usize],
+    k: usize,
+    centered: bool,
+) -> Result<BasinCohesionReport, LatentGeometryError> {
+    if n_samples < 3 || dim == 0 || k == 0 || k >= n_samples {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let expected = n_samples.saturating_mul(dim);
+    if activations.len() != expected || labels.len() != n_samples {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: activations.len(),
+        });
+    }
+    if activations.iter().any(|x| !x.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+    let dists = pairwise_angular_distances(activations, n_samples, dim, centered);
+    basin_cohesion(&dists, labels, n_samples, k)
 }
 
 /// Basin cohesion metrics over a pairwise distance matrix and discrete category labels.
@@ -1789,19 +2123,25 @@ pub fn knn_persistence(
 pub struct TwoNnReport {
     /// Exact Pareto MLE `M / sum ln(r2 / r1)`.
     pub dim_mle: f64,
-    /// Robust 90%-trimmed linear fit through the origin of `-ln(1 - F_emp(mu))` vs `ln(mu)`.
+    /// Robust trimmed linear fit through the origin of `-ln(1 - F_emp(mu))` vs `ln(mu)`.
     pub dim_trimmed: f64,
     /// Number of valid non-degenerate points used.
     pub valid_points: usize,
+    /// Number of points discarded due to duplicate/tied nearest neighbors (`r1 <= rel_eps` or `r2 <= r1`).
+    pub discarded_points: usize,
+    /// True when either estimate exceeds `valid_points / 4`, indicating high finite-sample variance.
+    pub finite_sample_warning: bool,
 }
 
 /// Estimates intrinsic manifold dimension via TwoNN ratios `mu_i = r_{i,2} / r_{i,1}`
-/// from an `n x n` pairwise distance matrix.
-pub fn intrinsic_dim_twonn(
+/// with explicit trimming quantile `trim_quantile in (0.0, 1.0]`, scale-relative duplicate
+/// filtering, and discarded-point accounting.
+pub fn intrinsic_dim_twonn_with_options(
     dists: &[f64],
     n_samples: usize,
+    trim_quantile: f64,
 ) -> Result<TwoNnReport, LatentGeometryError> {
-    if n_samples < 3 {
+    if n_samples < 3 || !trim_quantile.is_finite() || trim_quantile <= 0.0 || trim_quantile > 1.0 {
         return Err(LatentGeometryError::InvalidParameter);
     }
     let expected = n_samples.saturating_mul(n_samples);
@@ -1811,6 +2151,23 @@ pub fn intrinsic_dim_twonn(
             got: dists.len(),
         });
     }
+
+    let mut max_dist = 0.0f64;
+    for i in 0..n_samples {
+        for j in (i + 1)..n_samples {
+            let d = dists[i * n_samples + j];
+            if !d.is_finite() || d < 0.0 {
+                return Err(LatentGeometryError::NonFiniteInput);
+            }
+            if d > max_dist {
+                max_dist = d;
+            }
+        }
+    }
+    if max_dist <= 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    let r_eps = 16.0 * f64::EPSILON * max_dist;
 
     let mut mus: Vec<f64> = Vec::with_capacity(n_samples);
     for i in 0..n_samples {
@@ -1828,10 +2185,11 @@ pub fn intrinsic_dim_twonn(
                 r2 = d;
             }
         }
-        if r1.is_finite() && r2.is_finite() && r1 > 1e-12 && r2 > r1 {
+        if r1.is_finite() && r2.is_finite() && r1 > r_eps && r2 > r1 {
             mus.push(r2 / r1);
         }
     }
+    let discarded_points = n_samples - mus.len();
     if mus.len() < 3 {
         return Err(LatentGeometryError::DegenerateInput);
     }
@@ -1843,7 +2201,9 @@ pub fn intrinsic_dim_twonn(
     let dim_mle = (m as f64) / log_sum;
 
     mus.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let m_trim = (((m as f64) * 0.9).floor() as usize).max(2).min(m);
+    let m_trim = (((m as f64) * trim_quantile).floor() as usize)
+        .max(2)
+        .min(m);
     let mut num = 0.0f64;
     let mut den = 0.0f64;
     for (idx, &mu) in mus.iter().take(m_trim).enumerate() {
@@ -1854,12 +2214,24 @@ pub fn intrinsic_dim_twonn(
         den += x * x;
     }
     let dim_trimmed = if den > 0.0 { num / den } else { dim_mle };
+    let threshold = (m as f64) * 0.25;
+    let finite_sample_warning = dim_mle > threshold || dim_trimmed > threshold;
 
     Ok(TwoNnReport {
         dim_mle,
         dim_trimmed,
         valid_points: m,
+        discarded_points,
+        finite_sample_warning,
     })
+}
+
+/// Estimates intrinsic manifold dimension via TwoNN ratios with default 90% trimmed fit.
+pub fn intrinsic_dim_twonn(
+    dists: &[f64],
+    n_samples: usize,
+) -> Result<TwoNnReport, LatentGeometryError> {
+    intrinsic_dim_twonn_with_options(dists, n_samples, 0.9)
 }
 
 /// Consolidated invariant audit across all layers `0..L`.
@@ -1876,11 +2248,15 @@ pub struct FullLayerAttractorAudit {
 
 /// Runs all 6 rotation-, permutation-, and scale-invariant layer attractor diagnostics
 /// in a single call across `layers: &[(&[f32], dim)]`.
-pub fn analyze_layer_attractors(
+///
+/// When `centered = true`, subtracts each layer mean before computing angular distances
+/// for `local_contraction_rate` and `basin_cohesion` to avoid cone-anisotropy bias.
+pub fn analyze_layer_attractors_with_options(
     layers: &[(&[f32], usize)],
     n_samples: usize,
     labels: Option<&[usize]>,
     k: usize,
+    centered: bool,
 ) -> Result<FullLayerAttractorAudit, LatentGeometryError> {
     if layers.is_empty() || n_samples < 4 {
         return Err(LatentGeometryError::InvalidParameter);
@@ -1900,7 +2276,12 @@ pub fn analyze_layer_attractors(
         let dm = pairwise_euclidean_distances(acts, n_samples, dim)?;
         twonn_dims.push(intrinsic_dim_twonn(&dm, n_samples)?);
         if let (Some(lbls), Some(ref mut out)) = (labels, cohesions.as_mut()) {
-            out.push(basin_cohesion(&dm, lbls, n_samples, k)?);
+            let coh = if centered {
+                basin_cohesion_from_activations(acts, n_samples, dim, lbls, k, true)?
+            } else {
+                basin_cohesion(&dm, lbls, n_samples, k)?
+            };
+            out.push(coh);
         }
         dists_all.push(dm);
     }
@@ -1908,7 +2289,9 @@ pub fn analyze_layer_attractors(
     let mut contraction_rates = Vec::with_capacity(layers.len().saturating_sub(1));
     for w in layers.windows(2) {
         if w[0].1 == w[1].1 {
-            contraction_rates.push(local_contraction_rate(w[0].0, w[1].0, n_samples, w[0].1)?);
+            contraction_rates.push(local_contraction_rate_with_options(
+                w[0].0, w[1].0, n_samples, w[0].1, centered,
+            )?);
         } else {
             contraction_rates.push(f64::NAN);
         }
@@ -1927,4 +2310,14 @@ pub fn analyze_layer_attractors(
         knn_persistence_matrix,
         twonn_dims,
     })
+}
+
+/// Runs all 6 invariant layer attractor diagnostics using uncentered distances.
+pub fn analyze_layer_attractors(
+    layers: &[(&[f32], usize)],
+    n_samples: usize,
+    labels: Option<&[usize]>,
+    k: usize,
+) -> Result<FullLayerAttractorAudit, LatentGeometryError> {
+    analyze_layer_attractors_with_options(layers, n_samples, labels, k, false)
 }

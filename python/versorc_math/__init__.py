@@ -5,7 +5,9 @@
 
 from ._versorc_math import (
     VersorBufferF32,
+    VersorBufferF64,
     VersorBufferI32,
+    QuirePrecisionError,
     Cl3,
     Cl2,
     PgaMotor,
@@ -40,6 +42,9 @@ from ._versorc_math import (
 )
 
 from . import ganja
+from . import latent_geometry
+from . import manifold_grid
+from . import stat_manifold
 from .catalog import catalog
 
 
@@ -74,7 +79,9 @@ __all__ = [
     "PoincarePoint64",
     "CayleyKleinSpace",
     "VersorBufferF32",
+    "VersorBufferF64",
     "VersorBufferI32",
+    "QuirePrecisionError",
     "get_e8_roots",
     "project_to_e8",
     "project_to_d8",
@@ -88,6 +95,9 @@ __all__ = [
     "Cl3Rotor",
     "solve_sp2_dense",
     "ganja",
+    "stat_manifold",
+    "manifold_grid",
+    "latent_geometry",
     "catalog",
     "audit",
 ]

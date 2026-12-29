@@ -14,6 +14,8 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
+mod manifold_bindings;
+
 use crate::cga::{CgaCircle, CgaConformalMotor, CgaPoint, CgaSphere};
 use crate::gpu::shaders::CgaTransformPushConstants;
 use crate::gpu::universal::{probe_compute_devices, UniversalComputeContext};
@@ -49,6 +51,15 @@ trait BufferElement: Copy {
     fn itemsize() -> isize {
         std::mem::size_of::<Self>() as isize
     }
+}
+
+impl BufferElement for f64 {
+    const FORMAT: &'static CStr = c"d";
+    #[cfg(target_endian = "little")]
+    const NUMPY_TYPESTR: &'static str = "<f8";
+    #[cfg(target_endian = "big")]
+    const NUMPY_TYPESTR: &'static str = ">f8";
+    const DTYPE_NAME: &'static str = "float64";
 }
 
 impl BufferElement for f32 {
@@ -2641,6 +2652,86 @@ impl PyPoincarePoint64 {
             inner: PoincarePoint64::einstein_midpoint(&inner_pts, &weights),
         })
     }
+
+    #[classmethod]
+    fn exp_map_zero(_cls: &Bound<'_, PyType>, tangent: Vec<f64>) -> Self {
+        Self {
+            inner: PoincarePoint64::exp_map_zero(&tangent),
+        }
+    }
+
+    fn log_map_zero(&self) -> Vec<f64> {
+        self.inner.log_map_zero()
+    }
+
+    fn log_map(&self, other: &PyPoincarePoint64) -> PyResult<Vec<f64>> {
+        if self.inner.dim() != other.inner.dim() {
+            return Err(PyValueError::new_err("Dimension mismatch in log_map"));
+        }
+        Ok(self.inner.log_map(&other.inner))
+    }
+
+    fn exp_map(&self, tangent: Vec<f64>) -> PyResult<Self> {
+        if self.inner.dim() != tangent.len() {
+            return Err(PyValueError::new_err("Dimension mismatch in exp_map"));
+        }
+        Ok(Self {
+            inner: self.inner.exp_map(&tangent),
+        })
+    }
+
+    fn geodesic_arc(&self, other: &PyPoincarePoint64, num_steps: usize) -> PyResult<Vec<Self>> {
+        if self.inner.dim() != other.inner.dim() {
+            return Err(PyValueError::new_err("Dimension mismatch in geodesic_arc"));
+        }
+        Ok(self
+            .inner
+            .geodesic_arc(&other.inner, num_steps)
+            .into_iter()
+            .map(|inner| Self { inner })
+            .collect())
+    }
+
+    #[classmethod]
+    #[pyo3(signature = (points, weights, tol = 1e-12, max_iter = 32))]
+    fn karcher_mean(
+        _cls: &Bound<'_, PyType>,
+        points: Vec<PyPoincarePoint64>,
+        weights: Vec<f64>,
+        tol: f64,
+        max_iter: usize,
+    ) -> PyResult<Self> {
+        if points.len() != weights.len() {
+            return Err(PyValueError::new_err("Points and weights length mismatch"));
+        }
+        let inner_pts: Vec<PoincarePoint64> = points.into_iter().map(|p| p.inner).collect();
+        Ok(Self {
+            inner: PoincarePoint64::karcher_mean(&inner_pts, &weights, tol, max_iter),
+        })
+    }
+
+    #[classmethod]
+    #[pyo3(signature = (points, weights, tol = 1e-12, max_iter = 32))]
+    fn karcher_mean_with_report(
+        _cls: &Bound<'_, PyType>,
+        py: Python<'_>,
+        points: Vec<PyPoincarePoint64>,
+        weights: Vec<f64>,
+        tol: f64,
+        max_iter: usize,
+    ) -> PyResult<Py<PyDict>> {
+        if points.len() != weights.len() {
+            return Err(PyValueError::new_err("Points and weights length mismatch"));
+        }
+        let inner_pts: Vec<PoincarePoint64> = points.into_iter().map(|p| p.inner).collect();
+        let rep = PoincarePoint64::karcher_mean_with_report(&inner_pts, &weights, tol, max_iter);
+        let out = PyDict::new(py);
+        out.set_item("point", Self { inner: rep.point })?;
+        out.set_item("converged", rep.converged)?;
+        out.set_item("iterations", rep.iterations)?;
+        out.set_item("residual_norm", rep.residual_norm)?;
+        Ok(out.unbind())
+    }
 }
 
 // ============================================================================
@@ -5207,6 +5298,7 @@ fn solve_sp2_dense(
 pub fn _versorc_math(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VersorBufferF32>()?;
     m.add_class::<VersorBufferI32>()?;
+    m.add_class::<manifold_bindings::VersorBufferF64>()?;
     m.add_class::<PyCl3>()?;
     m.add_class::<PyCl2>()?;
     m.add_class::<PyPgaMotor>()?;
@@ -5239,6 +5331,8 @@ pub fn _versorc_math(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGpuComputeContext>()?;
     m.add_class::<PyDeviceBufferF32>()?;
     m.add("UniversalComputeContext", m.getattr("GpuComputeContext")?)?;
+
+    manifold_bindings::register_submodules(_py, m)?;
 
     Ok(())
 }

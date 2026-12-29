@@ -700,7 +700,7 @@ impl PoincarePoint64 {
             }
             sum_gamma += eff_w;
         }
-        if sum_gamma <= 1e-15 {
+        if sum_gamma <= 0.0 || !sum_gamma.is_finite() {
             return points[0].clone();
         }
         let inv_sum = 1.0 / sum_gamma;
@@ -820,17 +820,26 @@ impl PoincarePoint64 {
         }
     }
 
-    /// Iterative Riemannian Frechet / Karcher mean minimizing `sum_i w_i * d_B(m, z_i)^2`.
-    /// Initialized from the closed-form Einstein barycenter (`einstein_midpoint`) and stabilized
-    /// in negative curvature (`K = -1`) with curvature-aware step damping `1 / mean(0.5 * (1 + d coth d))`.
-    pub fn karcher_mean(points: &[Self], weights: &[f64], tol: f64, max_iter: usize) -> Self {
+    /// Iterative Riemannian Frechet / Karcher mean returning convergence diagnostics alongside
+    /// the resulting point (`converged`, `iterations`, `residual_norm`).
+    pub fn karcher_mean_with_report(
+        points: &[Self],
+        weights: &[f64],
+        tol: f64,
+        max_iter: usize,
+    ) -> KarcherMeanReport {
         assert_eq!(
             points.len(),
             weights.len(),
             "Points and weights count mismatch (f64)"
         );
         if points.is_empty() {
-            return Self::new(vec![]);
+            return KarcherMeanReport {
+                point: Self::new(vec![]),
+                converged: false,
+                iterations: 0,
+                residual_norm: f64::NAN,
+            };
         }
         let dim = points[0].dim();
         for pt in &points[1..] {
@@ -841,22 +850,35 @@ impl PoincarePoint64 {
             );
         }
         if points.len() == 1 {
-            return points[0].clone();
+            return KarcherMeanReport {
+                point: points[0].clone(),
+                converged: true,
+                iterations: 0,
+                residual_norm: 0.0,
+            };
         }
         let total_w: f64 = weights
             .iter()
             .copied()
             .filter(|&w| w.is_finite() && w > 0.0)
             .sum();
-        if total_w <= 1e-15 {
-            return points[0].clone();
+        if total_w <= 0.0 || !total_w.is_finite() {
+            return KarcherMeanReport {
+                point: points[0].clone(),
+                converged: false,
+                iterations: 0,
+                residual_norm: f64::NAN,
+            };
         }
         let inv_w = 1.0 / total_w;
         let mut mean = Self::einstein_midpoint(points, weights);
         let mut grad = vec![0.0f64; dim];
         let mut step = vec![0.0f64; dim];
+        let mut converged = false;
+        let mut iterations = 0usize;
+        let mut residual_norm = f64::INFINITY;
 
-        for _ in 0..max_iter {
+        for iter in 0..max_iter {
             grad.fill(0.0);
             let mut h_bar = 0.0f64;
             for (pt, &w) in points.iter().zip(weights) {
@@ -878,8 +900,10 @@ impl PoincarePoint64 {
                 h_bar += wn * 0.5 * (1.0 + d_coth_d);
             }
             let grad_norm = grad.iter().map(|&g| g * g).sum::<f64>().sqrt();
-            let riem_norm = mean.lambda() * grad_norm;
-            if riem_norm < tol {
+            residual_norm = mean.lambda() * grad_norm;
+            iterations = iter + 1;
+            if residual_norm < tol {
+                converged = true;
                 break;
             }
             let alpha = (1.0 / h_bar.max(1.0)).min(1.0);
@@ -888,6 +912,27 @@ impl PoincarePoint64 {
             }
             mean = mean.exp_map(&step);
         }
-        mean
+        KarcherMeanReport {
+            point: mean,
+            converged,
+            iterations,
+            residual_norm,
+        }
     }
+
+    /// Iterative Riemannian Frechet / Karcher mean minimizing `sum_i w_i * d_B(m, z_i)^2`.
+    /// Initialized from the closed-form Einstein barycenter (`einstein_midpoint`) and stabilized
+    /// in negative curvature (`K = -1`) with curvature-aware step damping `1 / mean(0.5 * (1 + d coth d))`.
+    pub fn karcher_mean(points: &[Self], weights: &[f64], tol: f64, max_iter: usize) -> Self {
+        Self::karcher_mean_with_report(points, weights, tol, max_iter).point
+    }
+}
+
+/// Convergence report returned by `PoincarePoint64::karcher_mean_with_report`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KarcherMeanReport {
+    pub point: PoincarePoint64,
+    pub converged: bool,
+    pub iterations: usize,
+    pub residual_norm: f64,
 }

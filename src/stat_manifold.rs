@@ -17,7 +17,7 @@
 //! yields `d_FR(N1, N2) = sqrt(2) * d_{B^2}(z1, z2)`.
 
 use crate::kernels::{VrcQuire64, VRC_META_PRECISION_DROP, VRC_META_SATURATED};
-use crate::poincare::{PoincarePoint64, EPSILON_BOUNDARY_F64};
+use crate::poincare::{KarcherMeanReport, PoincarePoint64, EPSILON_BOUNDARY_F64};
 use std::error::Error;
 use std::fmt;
 
@@ -52,6 +52,8 @@ pub enum StatManifoldError {
     InvalidWeights,
     /// Sliding window parameters (`window == 0` or `step == 0`) are invalid.
     InvalidWindowParams,
+    /// Mapped point would hit or exceed the disk boundary `1 - EPSILON_BOUNDARY_F64` and be clamped.
+    BoundaryClamped,
 }
 
 impl fmt::Display for StatManifoldError {
@@ -97,6 +99,12 @@ impl fmt::Display for StatManifoldError {
             }
             Self::InvalidWindowParams => {
                 write!(f, "window and step must both be strictly positive")
+            }
+            Self::BoundaryClamped => {
+                write!(
+                    f,
+                    "mapped point reaches the Poincaré disk boundary clamp (1 - EPSILON_BOUNDARY_F64)"
+                )
             }
         }
     }
@@ -175,6 +183,109 @@ pub fn exact_moments_with_base_exp(
     exact_moments_with_base_exps(samples, ddof, base_exp, base_exp)
 }
 
+/// Exact power-of-two IEEE 754 scale factor `2^exp` split into steps so exponents spanning
+/// the full normal/subnormal range never overflow a single exponent construction.
+#[inline]
+fn scale_pow2_exact(mut x: f64, mut exp: i32) -> f64 {
+    while exp > 1000 {
+        x *= f64::from_bits(((1023 + 1000) as u64) << 52);
+        exp -= 1000;
+    }
+    while exp < -1000 {
+        x *= f64::from_bits(((1023 - 1000) as u64) << 52);
+        exp += 1000;
+    }
+    x * f64::from_bits(((1023 + exp) as u64) << 52)
+}
+
+/// Binary exponent `floor(log2(|x|))` for finite non-zero `x`.
+#[inline]
+fn binary_exp_f64(x: f64) -> i32 {
+    let bits = x.abs().to_bits();
+    let biased = ((bits >> 52) & 0x7FF) as i32;
+    if biased == 0 {
+        let norm_bits = (x.abs() * f64::from_bits(((1023 + 52) as u64) << 52)).to_bits();
+        (((norm_bits >> 52) & 0x7FF) as i32) - 1023 - 52
+    } else {
+        biased - 1023
+    }
+}
+
+/// Computes two-pass centered mean and variance inside `VrcQuire64` using exact
+/// power-of-two prescaling by `2^(-e_max)` (zero mantissa rounding loss), preventing
+/// `QuirePrecisionDrop` on tiny scales (e.g. `1e-24` entropy) and `QuireSaturated` on
+/// huge scales (e.g. `1e150`) across the entire `f64` domain.
+pub fn exact_moments_auto_scaled(
+    samples: &[f64],
+    ddof: usize,
+) -> Result<(f64, f64), StatManifoldError> {
+    if samples.is_empty() {
+        return Err(StatManifoldError::EmptySlice);
+    }
+    if samples.len() <= ddof {
+        return Err(StatManifoldError::InsufficientSamples {
+            len: samples.len(),
+            ddof,
+        });
+    }
+    let mut max_abs = 0.0f64;
+    for &x in samples {
+        if !x.is_finite() {
+            return Err(StatManifoldError::NonFiniteInput);
+        }
+        let ax = x.abs();
+        if ax > max_abs {
+            max_abs = ax;
+        }
+    }
+    if max_abs == 0.0 {
+        return Err(StatManifoldError::ZeroVariance);
+    }
+
+    let e_max = binary_exp_f64(max_abs);
+    // Anchor at -224 (range 2^-224 .. 2^+223) so even the LSB of (2^-53)^2 residuals
+    // sits at 2^-158 with 66 bits of headroom above bit 0.
+    const AUTO_SCALE_BASE_EXP: i16 = -224;
+    let mut q_sum = VrcQuire64::with_base_exp(AUTO_SCALE_BASE_EXP);
+    for &x in samples {
+        q_sum.accumulate_f64(scale_pow2_exact(x, -e_max));
+    }
+    check_quire_meta(q_sum.meta)?;
+    let mu_scaled = q_sum.to_f64() / (samples.len() as f64);
+
+    let mut max_diff = 0.0f64;
+    for &x in samples {
+        let ad = (scale_pow2_exact(x, -e_max) - mu_scaled).abs();
+        if ad > max_diff {
+            max_diff = ad;
+        }
+    }
+    if max_diff == 0.0 {
+        return Err(StatManifoldError::ZeroVariance);
+    }
+    let d_exp = binary_exp_f64(max_diff);
+    let mut q_var = VrcQuire64::with_base_exp(AUTO_SCALE_BASE_EXP);
+    for &x in samples {
+        let d_scaled = scale_pow2_exact(scale_pow2_exact(x, -e_max) - mu_scaled, -d_exp);
+        q_var.accumulate_f64(d_scaled * d_scaled);
+    }
+    check_quire_meta(q_var.meta)?;
+
+    let var_scaled = q_var.to_f64() / ((samples.len() - ddof) as f64);
+    if !var_scaled.is_finite() || var_scaled < 0.0 {
+        return Err(StatManifoldError::InvalidMoments);
+    }
+    if var_scaled == 0.0 {
+        return Err(StatManifoldError::ZeroVariance);
+    }
+    let mu = scale_pow2_exact(mu_scaled, e_max);
+    let sigma = scale_pow2_exact(var_scaled.sqrt(), e_max + d_exp);
+    if !mu.is_finite() || !sigma.is_finite() || sigma <= 0.0 {
+        return Err(StatManifoldError::InvalidMoments);
+    }
+    Ok((mu, sigma))
+}
+
 /// Point representing a univariate Gaussian `N(mu, sigma^2)` in the conformal
 /// Poincaré disk `B^2` under the Fisher-Rao geometry.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +330,30 @@ impl GaussianManifoldPoint64 {
         let v = (-2.0 * x) / denom;
         Ok(Self {
             point: PoincarePoint64::new(vec![u, v]),
+        })
+    }
+
+    /// Strict variant of `from_moments` returning `Err(StatManifoldError::BoundaryClamped)`
+    /// whenever the exact Cayley image reaches `||z|| >= 1 - EPSILON_BOUNDARY_F64`.
+    pub fn from_moments_checked(mu: f64, sigma: f64) -> Result<Self, StatManifoldError> {
+        if !mu.is_finite() || !sigma.is_finite() || sigma <= 0.0 {
+            return Err(StatManifoldError::InvalidMoments);
+        }
+        let x = mu * std::f64::consts::FRAC_1_SQRT_2;
+        let y = sigma;
+        let y_plus_1 = y + 1.0;
+        let denom = x * x + y_plus_1 * y_plus_1;
+        if !denom.is_finite() || denom == 0.0 {
+            return Err(StatManifoldError::BoundaryClamped);
+        }
+        let u = (x * x + (y - 1.0) * y_plus_1) / denom;
+        let v = (-2.0 * x) / denom;
+        let r = u.hypot(v);
+        if !r.is_finite() || r >= 1.0 - EPSILON_BOUNDARY_F64 {
+            return Err(StatManifoldError::BoundaryClamped);
+        }
+        Ok(Self {
+            point: PoincarePoint64 { coords: vec![u, v] },
         })
     }
 
@@ -441,7 +576,7 @@ impl FisherTrajectory64 {
             }
             total += w;
         }
-        if total <= 1e-15 {
+        if total <= 0.0 || !total.is_finite() {
             return Err(StatManifoldError::InvalidWeights);
         }
         Ok(())
@@ -461,6 +596,22 @@ impl FisherTrajectory64 {
         })
     }
 
+    /// Iterative Riemannian Frechet / Karcher mean returning convergence diagnostics.
+    pub fn karcher_mean_with_report(
+        &self,
+        weights: &[f64],
+        tol: f64,
+        max_iter: usize,
+    ) -> Result<(GaussianManifoldPoint64, KarcherMeanReport), StatManifoldError> {
+        self.validate_weights(weights)?;
+        let raw: Vec<PoincarePoint64> = self.points.iter().map(|p| p.point.clone()).collect();
+        let rep = PoincarePoint64::karcher_mean_with_report(&raw, weights, tol, max_iter);
+        let pt = GaussianManifoldPoint64 {
+            point: rep.point.clone(),
+        };
+        Ok((pt, rep))
+    }
+
     /// Iterative Riemannian Frechet / Karcher mean minimizing `sum_i w_i * d_FR(m, z_i)^2`.
     pub fn karcher_mean(
         &self,
@@ -468,11 +619,8 @@ impl FisherTrajectory64 {
         tol: f64,
         max_iter: usize,
     ) -> Result<GaussianManifoldPoint64, StatManifoldError> {
-        self.validate_weights(weights)?;
-        let raw: Vec<PoincarePoint64> = self.points.iter().map(|p| p.point.clone()).collect();
-        Ok(GaussianManifoldPoint64 {
-            point: PoincarePoint64::karcher_mean(&raw, weights, tol, max_iter),
-        })
+        self.karcher_mean_with_report(weights, tol, max_iter)
+            .map(|(pt, _)| pt)
     }
 
     /// Applies the Möbius isometry `z -> (-anchor) (+) z` to every point in the trajectory,
@@ -577,6 +725,30 @@ impl CauchyManifoldPoint64 {
         let v = (-2.0 * x) / denom;
         Ok(Self {
             point: PoincarePoint64::new(vec![u, v]),
+        })
+    }
+
+    /// Strict variant of `from_params` returning `Err(StatManifoldError::BoundaryClamped)`
+    /// whenever the exact Cayley image reaches `||z|| >= 1 - EPSILON_BOUNDARY_F64`.
+    pub fn from_params_checked(location: f64, scale: f64) -> Result<Self, StatManifoldError> {
+        if !location.is_finite() || !scale.is_finite() || scale <= 0.0 {
+            return Err(StatManifoldError::InvalidMoments);
+        }
+        let x = location;
+        let y = scale;
+        let y_plus_1 = y + 1.0;
+        let denom = x * x + y_plus_1 * y_plus_1;
+        if !denom.is_finite() || denom == 0.0 {
+            return Err(StatManifoldError::BoundaryClamped);
+        }
+        let u = (x * x + (y - 1.0) * y_plus_1) / denom;
+        let v = (-2.0 * x) / denom;
+        let r = u.hypot(v);
+        if !r.is_finite() || r >= 1.0 - EPSILON_BOUNDARY_F64 {
+            return Err(StatManifoldError::BoundaryClamped);
+        }
+        Ok(Self {
+            point: PoincarePoint64 { coords: vec![u, v] },
         })
     }
 
@@ -721,7 +893,7 @@ impl ExponentialManifold1D {
             w_sum += w;
             lr_sum += w * p.log_rate;
         }
-        if w_sum <= 1e-15 {
+        if w_sum <= 0.0 || !w_sum.is_finite() {
             return Err(StatManifoldError::InvalidWeights);
         }
         Ok(Self {
@@ -787,6 +959,23 @@ impl DiagGaussianManifold64 {
         dim: usize,
         ddof: usize,
     ) -> Result<Self, StatManifoldError> {
+        Self::from_activations_with_base_exp(
+            activations,
+            n_samples,
+            dim,
+            ddof,
+            DEFAULT_QUIRE_BASE_EXP,
+        )
+    }
+
+    /// Fits per-channel `(mu_j, sigma_j)` with an explicit `VrcQuire64` bit-0 exponent anchor.
+    pub fn from_activations_with_base_exp(
+        activations: &[f64],
+        n_samples: usize,
+        dim: usize,
+        ddof: usize,
+        base_exp: i16,
+    ) -> Result<Self, StatManifoldError> {
         if n_samples == 0 || dim == 0 {
             return Err(StatManifoldError::EmptySlice);
         }
@@ -806,7 +995,41 @@ impl DiagGaussianManifold64 {
             for r in 0..n_samples {
                 col[r] = activations[r * dim + c];
             }
-            let (m, s) = exact_moments_with_base_exp(&col, ddof, DEFAULT_QUIRE_BASE_EXP)?;
+            let (m, s) = exact_moments_with_base_exp(&col, ddof, base_exp)?;
+            means.push(m);
+            stds.push(s);
+        }
+        Ok(Self { means, stds })
+    }
+
+    /// Fits per-channel `(mu_j, sigma_j)` using exact power-of-two prescaled `VrcQuire64`
+    /// (`exact_moments_auto_scaled`), avoiding `QuirePrecisionDrop` across the full `f64` range.
+    pub fn from_activations_auto_scaled(
+        activations: &[f64],
+        n_samples: usize,
+        dim: usize,
+        ddof: usize,
+    ) -> Result<Self, StatManifoldError> {
+        if n_samples == 0 || dim == 0 {
+            return Err(StatManifoldError::EmptySlice);
+        }
+        if n_samples <= ddof {
+            return Err(StatManifoldError::InsufficientSamples {
+                len: n_samples,
+                ddof,
+            });
+        }
+        if activations.len() != n_samples.saturating_mul(dim) {
+            return Err(StatManifoldError::InvalidMoments);
+        }
+        let mut means = Vec::with_capacity(dim);
+        let mut stds = Vec::with_capacity(dim);
+        let mut col = vec![0.0f64; n_samples];
+        for c in 0..dim {
+            for r in 0..n_samples {
+                col[r] = activations[r * dim + c];
+            }
+            let (m, s) = exact_moments_auto_scaled(&col, ddof)?;
             means.push(m);
             stds.push(s);
         }
@@ -836,5 +1059,12 @@ impl DiagGaussianManifold64 {
         }
         check_quire_meta(q.meta)?;
         Ok(q.to_f64().max(0.0).sqrt())
+    }
+
+    /// Dimension-normalized RMS Fisher-Rao distance `d_FR_diag / sqrt(D)` representing
+    /// the root-mean-square per-channel distance, comparable across different widths `D`.
+    pub fn fisher_rao_distance_rms(&self, other: &Self) -> Result<f64, StatManifoldError> {
+        let d = self.fisher_rao_distance(other)?;
+        Ok(d / (self.means.len() as f64).sqrt())
     }
 }
