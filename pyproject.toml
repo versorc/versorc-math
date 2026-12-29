@@ -5,13 +5,13 @@ build-backend = "maturin"
 [project]
 name = "versorc-math"
 version = "0.2.2"
-description = "Clifford Geometric Algebra, 64-byte DOP Versor Kernels, and High-Dimensional Quantization"
+description = "Clifford Geometric Algebra, 64-byte DOP versor kernels, O(N) BCSR SP2, quantization, and CUDA/Vulkan Slang AOT compute"
 readme = "README_PYPI.md"
 authors = [{ name = "The VersorC Project Contributors", email = "zeph.systems@proton.me" }]
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["geometric-algebra", "clifford", "simd", "vulkan", "fixed-point", "robotics"]
+keywords = ["geometric-algebra", "clifford", "simd", "vulkan", "cuda", "quantization", "fixed-point", "robotics"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
@@ -24,7 +24,8 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/versorc/versorc-math"
 Repository = "https://github.com/versorc/versorc-math"
-Documentation = "https://docs.rs/versorc-math"
+Documentation = "https://github.com/versorc/versorc-math#readme"
+"Rust Documentation" = "https://docs.rs/versorc-math"
 "Bug Tracker" = "https://github.com/versorc/versorc-math/issues"
 
 [project.optional-dependencies]

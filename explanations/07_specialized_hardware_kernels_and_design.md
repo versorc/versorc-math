@@ -3,13 +3,13 @@
 **Repository Module:** `src/kernels/`  
 **Active Implementations:**
 - [`src/kernels/clifford_3bit_avx2.rs`](../src/kernels/clifford_3bit_avx2.rs): 3-bit SIMD AVX2 microkernel with `vpermps` + `vpsrlvd`.
-- [`shaders/`](../shaders/): Vulkan SPIR-V compute shaders for parallel GPU execution.
+- [`shaders/slang/`](../shaders/slang/): Single-source Slang AOT compute shaders compiled to SPIR-V 1.3 (`shaders/*.spv`), CUDA PTX (`shaders/ptx/*.ptx`), and NVRTC fallback bodies (`shaders/ptx/*.kernel.cu`).
 
 ---
 
 ## 1. Motivation and Microarchitectural Diagnosis
 
-During initial risk auditing, a naive scalar loop for 3-bit unpacking took **10,829 µs**, performing 5.59× slower than `VrcAsym64` (1,934 µs) due to the ALU instruction overhead of serial bit-shifts and scalar conversions.
+During initial risk auditing, a naive scalar loop for 3-bit unpacking took **10,829 µs** (over 5.5× slower than the initial `VrcAsym64` baseline at **1,934 µs**) due to the ALU instruction overhead of serial bit-shifts and scalar conversions.
 
 To eliminate this bottleneck for 3-bit geometric quantization, the specialized [`src/kernels/`](../src/kernels/) module was designed according to three Data-Oriented Design (DOD) principles:
 1. **Parallel SIMD Extraction**: Unpack 8 3-bit codes simultaneously in a single 256-bit AVX2 register without scalar branching.
@@ -47,21 +47,22 @@ For an 8-weight block (24 bits inside `word.0`):
 
 ## 3. Empirical Silicon Benchmark (x86_64 AVX2 / DDR5)
 
-Empirical release-mode benchmark across a **$1408 \times 2048$ (2,883,584 weights)** MoE expert projection layer (`tests/test_risk_audit_silicon.rs`):
+Single-threaded `--release` evaluation across a **$1408 \times 2048$ (2,883,584 weights)** MoE expert projection layer (50-iteration mean latency on `x86_64` AVX2 + FMA via `cargo test --release --test test_risk_audit_silicon -- --nocapture`, matching the table in [`README.md`](../README.md)):
 
 ```text
 ================================================================================================
- SILICON COMPARATIVE BENCHMARK (MoE Matrix 1408 x 2048 in RAM)
+ SILICON COMPARATIVE BENCHMARK (MoE Matrix 1408 x 2048, single-threaded --release)
 ================================================================================================
- Implementation / Codec                    MatVec Latency       Bandwidth         Cosine vs FP32
+ Implementation / Codec           Footprint   Latency      Throughput    Speedup vs FP32  Cosine
 ------------------------------------------------------------------------------------------------
- VrcAsym64 (4.50 bpw - v5 Production)     1,934.0 µs (1.93 ms)  0.84 GB/s         0.99929
- Clifford3Bit (4.00 bpw - Scalar Loop)   10,829.0 µs (10.8 ms)  0.13 GB/s         0.99620
- Clifford3Bit (4.00 bpw - AVX2 KERNEL)     510.0 µs (0.51 ms)  2.82 GB/s         0.99620
+ Dense FP32 (32-bit baseline)     11.00 MiB   1,807.6 µs   3.19 GFLOPS   1.00x            1.00000
+ VrcAsym64 (4.50 bpw)              1.55 MiB   1,308.2 µs   4.41 GFLOPS   1.38x            0.99929
+ Clifford3Bit (4.00 bpw, Scalar)   1.38 MiB   1,844.2 µs   3.13 GFLOPS   0.98x            0.99620
+ Clifford3Bit (4.00 bpw, AVX2)     1.38 MiB     279.9 µs  20.61 GFLOPS   6.46x            0.99620
 ================================================================================================
- AVX2 KERNEL PERFORMANCE GAIN:
- -> 21.23x faster than scalar 3-bit unpacking.
- -> 3.79x FASTER THAN VrcAsym64 (0.51 ms vs 1.93 ms) with 11.1% less memory bandwidth.
+ AVX2 vpermps kernel gain: 6.46x vs Dense FP32 and 6.59x vs optimized Scalar 3-bit unpacking.
+ (Initial naive scalar unpacking prior to optimization measured 10,829 µs; current numbers reflect
+ the release table reported in README.md.)
 ================================================================================================
 ```
 

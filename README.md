@@ -336,11 +336,11 @@ In addition to fixed-point DOP kernels and LLM quantization, `versorc-math` prov
 
 ## Integrating `versorc-math` as a Low-Level Mathematical Backend
 
-`versorc-math` compiles with **zero required runtime dependencies** (`vulkan`, `python`, `bytemuck`, `serde`, and `audit` are opt-in feature flags; benchmark rivals live strictly in `[dev-dependencies]`). All SIMD kernels provide safe runtime-dispatched `*_auto` wrappers (`matvec_clifford_3bit_auto`, `dot_clifford_3bit_cache_line_auto`, `process_row_gustavson_auto`, `cpu_supports_avx2_fma`) with portable scalar fallback on non-AVX2 hosts. Its `#[repr(C, align(64))]` data structures are designed to serve as a drop-in mathematical backend across ecosystems:
+`versorc-math` compiles with **zero required runtime dependencies** (`vulkan`, `cuda`, `gpu-universal`, `python`, `bytemuck`, `serde`, and `audit` are opt-in feature flags; benchmark rivals live strictly in `[dev-dependencies]`). All SIMD kernels provide safe runtime-dispatched `*_auto` wrappers (`matvec_clifford_3bit_auto`, `dot_clifford_3bit_cache_line_auto`, `process_row_gustavson_auto`, `cpu_supports_avx2_fma`) with portable scalar fallback on non-AVX2 hosts. Its `#[repr(C, align(64))]` data structures are designed to serve as a drop-in mathematical backend across ecosystems:
 
 | Target Ecosystem | Integration Path | Key Primitive / ABI |
 | :--- | :--- | :--- |
-| **Rust Crates & Engines** | `versorc-math = "0.2.2"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `BcsrBlockMatrix`) |
+| **Rust Crates & Engines** | `versorc-math = "0.2.2"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `PoincarePoint64`, `BcsrBlockMatrix`) |
 | **C / C++ / Simulators** | Shared/static library (`cdylib` / `staticlib`) + `cbindgen` | `VrcLine64`, `VrcRotor3DBatch8`, `VrcVec3Batch8` are `#[repr(C)]` (`align(64)`) for zero-copy FFI |
 | **Python / NumPy / PyTorch** | Native wheel via `pip install versorc-math` (PyO3 + Maturin) | Zero-copy PEP 3118 `VersorBufferF32` compatible with `numpy.asarray(...)` |
 | **Universal GPU Pipelines** | `features = ["gpu-universal"]` (or `"cuda"` / `"vulkan"`) | Single-source `.slang` AOT (`SPIR-V` + `PTX` + NVRTC fallback) with `UniversalComputeContext` & `SmartCudaBuffer` |

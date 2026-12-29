@@ -20,7 +20,7 @@ Instead, report it privately through either of the following channels:
 
 ### What to Include
 
-- Affected version / commit hash, feature flags (`vulkan`, `python`, `bytemuck`, `serde`, `audit`), and target architecture (`x86_64` AVX2, `aarch64`, etc.).
+- Affected version / commit hash, feature flags (`vulkan`, `cuda`, `gpu-universal`, `python`, `bytemuck`, `serde`, `audit`), and target architecture (`x86_64` AVX2, `aarch64`, etc.).
 - Minimal reproducible example (Rust test, Python snippet, or input payload).
 - Observed impact (out-of-bounds memory access, UB, panic/DoS, VRAM bounds issue, or numerical/integrity violation).
 
@@ -33,5 +33,5 @@ Instead, report it privately through either of the following channels:
 ## Scope & Hardening Notes
 
 - Core Rust routines with `unsafe` SIMD, pointer, or FFI blocks enforce runtime length/alignment/bounds assertions prior to entering `unsafe` regions.
-- All committed Vulkan SPIR-V binaries in `shaders/*.spv` are continuously validated against their `.comp` sources with `spirv-val --target-env vulkan1.1`.
+- All 12 Slang AOT compute kernel sets under `shaders/slang/*.slang` (compiled to SPIR-V 1.3 `shaders/*.spv`, CUDA PTX `shaders/ptx/*.ptx`, and NVRTC fallback `shaders/ptx/*.kernel.cu`) are continuously checked in CI, with SPIR-V binaries validated using `spirv-val --target-env vulkan1.1`.
 - Reports concerning third-party optional dependencies (`ash`, `pyo3`, `serde`, `bytemuck`) should be coordinated with upstream maintainers when applicable.
