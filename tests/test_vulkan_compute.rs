@@ -18,6 +18,7 @@ fn test_vulkan_spirv_shaders_integrity() {
         ("QUANT_LATTICE_BATCH_SPV", QUANT_LATTICE_BATCH_SPV),
         ("MANIFOLD_GRID_BATCH_SPV", MANIFOLD_GRID_BATCH_SPV),
         ("STAT_LATENT_BATCH_SPV", STAT_LATENT_BATCH_SPV),
+        ("SPECTRAL_ALIGN_BATCH_SPV", SPECTRAL_ALIGN_BATCH_SPV),
     ];
 
     for &(name, spv) in shaders {
@@ -66,6 +67,10 @@ fn test_vulkan_push_constants_layouts() {
     let sl_pc = StatLatentBatchPushConstants::new(16, 16, 8, 2);
     assert_eq!(sl_pc.dim, 8);
     assert_eq!(std::mem::size_of::<StatLatentBatchPushConstants>(), 16);
+
+    let sa_pc = SpectralAlignBatchPushConstants::new(8, 64, 16, 64, 0.5, 0, 1, 1);
+    assert_eq!(sa_pc.param0, 16);
+    assert_eq!(std::mem::size_of::<SpectralAlignBatchPushConstants>(), 32);
 }
 
 #[cfg(feature = "vulkan")]

@@ -256,14 +256,15 @@ pub mod cuda {
         ManifoldGridBatchPushConstants, PgaTransformPushConstants, PoincareBatchPushConstants,
         QuantLatticeBatchPushConstants, QuatBatchPushConstants, RmsNormPushConstants,
         RopePushConstants, SiluMulPushConstants, StaBatchPushConstants,
-        StatLatentBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU,
+        StatLatentBatchPushConstants, SpectralAlignBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU,
         CGA_TRANSFORM_PTX, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, GA_CL3_BATCH_CUDA_CU,
         GA_CL3_BATCH_PTX, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
         PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, POINCARE_MOBIUS_BATCH_CUDA_CU,
         POINCARE_MOBIUS_BATCH_PTX, QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX,
         QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, RMSNORM_CUDA_CU, RMSNORM_PTX, ROPE_CUDA_CU, ROPE_PTX,
         SILU_MUL_CUDA_CU, SILU_MUL_PTX, SLANG_CUDA_PRELUDE_CUH, STAT_LATENT_BATCH_CUDA_CU,
-        STAT_LATENT_BATCH_PTX, STA_BATCH_CUDA_CU, STA_BATCH_PTX, VEC_ADD_CUDA_CU, VEC_ADD_PTX,
+        STAT_LATENT_BATCH_PTX, SPECTRAL_ALIGN_BATCH_CUDA_CU, SPECTRAL_ALIGN_BATCH_PTX,
+        STA_BATCH_CUDA_CU, STA_BATCH_PTX, VEC_ADD_CUDA_CU, VEC_ADD_PTX,
     };
     use crate::pga::PgaMotor;
     pub use cudarc::cublas::sys::cublasOperation_t;
@@ -309,6 +310,7 @@ pub mod cuda {
         QuantLatticeBatch,
         ManifoldGridBatch,
         StatLatentBatch,
+        SpectralAlignBatch,
     }
 
     struct SlangCudaKernelSpec {
@@ -419,6 +421,13 @@ pub mod cuda {
                     ptx_src: STAT_LATENT_BATCH_PTX,
                     cu_body_src: STAT_LATENT_BATCH_CUDA_CU,
                     entry_fn: "versorc_stat_latent_batch",
+                },
+                Self::SpectralAlignBatch => SlangCudaKernelSpec {
+                    cache_key: "slang_spectral_align_batch",
+                    rtc_cache_key: "slang_rtc_spectral_align_batch",
+                    ptx_src: SPECTRAL_ALIGN_BATCH_PTX,
+                    cu_body_src: SPECTRAL_ALIGN_BATCH_CUDA_CU,
+                    entry_fn: "versorc_spectral_align_batch",
                 },
             }
         }
@@ -2223,6 +2232,154 @@ pub mod cuda {
             )?;
             self.copy_from_device(&out_dev, out)
         }
+
+        /// Zero-copy device dispatch for `spectral_align_batch` (`0..=3`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_spectral_align_batch_device(
+            &self,
+            a: &SmartCudaBuffer<f32>,
+            b: &SmartCudaBuffer<f32>,
+            n_a: u32,
+            n_b: u32,
+            param0: u32,
+            param1: u32,
+            alpha: f32,
+            op_code: u32,
+            interp_mode: u32,
+            flags: u32,
+            out: &mut SmartCudaBuffer<f32>,
+            synchronize: bool,
+        ) -> Result<(), String> {
+            let work_items = match op_code {
+                0 => {
+                    if interp_mode > 1 || !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+                        return Err("Invalid walsh_deploy alpha or interp_mode".to_string());
+                    }
+                    let (rows, dim, k, blk) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                    if blk < 2 || !blk.is_power_of_two() || !dim.is_multiple_of(blk) || k == 0 || k > dim {
+                        return Err("Invalid walsh_deploy block_size or top_k".to_string());
+                    }
+                    let rk = rows.checked_mul(k).ok_or("size overflow")?;
+                    let need_a = k.checked_add(rk).ok_or("size overflow")?;
+                    let need_b = rk.checked_add(if (flags & 1) != 0 { dim } else { 0 }).ok_or("size overflow")?;
+                    let out_n = rows.checked_mul(dim).ok_or("size overflow")?;
+                    if a.len() < need_a || b.len() < need_b || out.len() < out_n {
+                        return Err("SmartCudaBuffer too small for walsh_deploy".to_string());
+                    }
+                    out_n
+                }
+                1 => {
+                    if interp_mode > 1 || !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+                        return Err("Invalid dct2_deploy alpha or interp_mode".to_string());
+                    }
+                    let (rows, cols, mr, mc) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                    if rows < 2 || cols < 2 || mr == 0 || mc == 0 || mr > rows || mc > cols {
+                        return Err("Invalid dct2_deploy dimensions".to_string());
+                    }
+                    let modes = mr.checked_mul(mc).ok_or("size overflow")?;
+                    let out_n = rows.checked_mul(cols).ok_or("size overflow")?;
+                    if a.len() < modes || b.len() < modes || out.len() < out_n {
+                        return Err("SmartCudaBuffer too small for dct2_deploy".to_string());
+                    }
+                    out_n
+                }
+                2 => {
+                    let (ns, da, db) = (n_a as usize, n_b as usize, param0 as usize);
+                    let na = ns.checked_mul(da).ok_or("size overflow")?;
+                    let nb = da.checked_mul(db).ok_or("size overflow")?;
+                    let out_n = ns.checked_mul(db).ok_or("size overflow")?;
+                    if da == 0 || db == 0 || a.len() < na || b.len() < nb || out.len() < out_n {
+                        return Err("SmartCudaBuffer too small for procrustes_apply".to_string());
+                    }
+                    out_n
+                }
+                3 => {
+                    let len = n_a as usize;
+                    let ng = len.div_ceil(64);
+                    if a.len() < len || b.len() < len || out.len() < ng * 2 {
+                        return Err("SmartCudaBuffer too small for isometry_partials".to_string());
+                    }
+                    len
+                }
+                _ => return Err(format!("Invalid spectral_align_batch op_code {} (expected 0..=3)", op_code)),
+            };
+            if work_items == 0 {
+                return Ok(());
+            }
+            let wi_u32 = u32::try_from(work_items).map_err(|_| "work_items exceed u32".to_string())?;
+            let func = self.load_slang_kernel(SlangKernelId::SpectralAlignBatch)?;
+            let pc = SpectralAlignBatchPushConstants::new(
+                n_a,
+                n_b,
+                param0,
+                param1,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+            );
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(wi_u32, WORKGROUP_SIZE_1D),
+                synchronize,
+                |args| {
+                    args.arg(&pc);
+                    Self::push_smart_ref(args, a);
+                    Self::push_smart_ref(args, b);
+                    Self::push_smart_arg(args, out);
+                },
+            )
+        }
+
+        /// Dispatches deployable spectral fields, Procrustes apply, or isometry partials on CUDA GPU.
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_spectral_align_batch_into(
+            &self,
+            a: &[f32],
+            b: &[f32],
+            n_a: usize,
+            n_b: usize,
+            param0: usize,
+            param1: usize,
+            alpha: f32,
+            op_code: u32,
+            interp_mode: u32,
+            flags: u32,
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            let work_items = crate::gpu::common::validate_spectral_align_batch(
+                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+            )?;
+            if work_items == 0 {
+                return Ok(());
+            }
+            let func = self.load_slang_kernel(SlangKernelId::SpectralAlignBatch)?;
+            let pc = SpectralAlignBatchPushConstants::new(
+                n_a as u32,
+                n_b as u32,
+                param0 as u32,
+                param1 as u32,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+            );
+            let a_dev = self.clone_to_device(a)?;
+            let b_dev = self.clone_to_device(b)?;
+            let mut out_dev = self.alloc_device_zeros::<f32>(out.len())?;
+            self.launch_with(
+                &func,
+                CudaLaunchDims::linear(work_items, WORKGROUP_SIZE_1D),
+                false,
+                |args| {
+                    args.arg(&pc);
+                    args.arg(&a_dev);
+                    args.arg(&b_dev);
+                    args.arg(&mut out_dev);
+                },
+            )?;
+            self.copy_from_device(&out_dev, out)
+        }
     }
 
     // (re-exports consolidated at top of cuda module)
@@ -2780,6 +2937,66 @@ impl UniversalComputeContext {
         };
         let mut out = vec![0.0f32; n_out];
         self.dispatch_stat_latent_batch_into(a, b, n_a, n_b, dim, op_code, &mut out)?;
+        Ok(out)
+    }
+
+    /// Dispatches deployable spectral fields (`0=walsh_deploy`, `1=dct2_deploy`),
+    /// Procrustes apply (`2`), or per-workgroup isometry error partials (`3`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_spectral_align_batch_into(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        param0: usize,
+        param1: usize,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "cuda")]
+            Self::Cuda(rt) => rt.dispatch_spectral_align_batch_into(
+                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+            ),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(vk, _) => vk.dispatch_spectral_align_batch_into(
+                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+            ),
+            Self::CpuFallback(_) => crate::gpu::common::cpu_spectral_align_batch_into(
+                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_spectral_align_batch(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        param0: usize,
+        param1: usize,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+    ) -> Result<Vec<f32>, String> {
+        let n_out = match op_code {
+            0 => n_a.checked_mul(n_b).ok_or("walsh_deploy size overflow")?,
+            1 => n_a.checked_mul(n_b).ok_or("dct2_deploy size overflow")?,
+            2 => n_a.checked_mul(param0).ok_or("procrustes_apply size overflow")?,
+            3 => n_a.div_ceil(64).checked_mul(2).ok_or("isometry_partials size overflow")?,
+            _ => return Err(format!("Invalid spectral_align_batch op_code {} (expected 0..=3)", op_code)),
+        };
+        let mut out = vec![0.0f32; n_out];
+        self.dispatch_spectral_align_batch_into(
+            a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, &mut out,
+        )?;
         Ok(out)
     }
 }

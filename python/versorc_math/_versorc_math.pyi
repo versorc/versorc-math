@@ -631,6 +631,21 @@ class GpuComputeContext:
         op_code: int = 0,
         synchronize: bool = False,
     ) -> None: ...
+    def dispatch_spectral_align_batch_device(
+        self,
+        a: DeviceBufferF32,
+        b: DeviceBufferF32,
+        out: DeviceBufferF32,
+        n_a: int,
+        n_b: int = 0,
+        param0: int = 0,
+        param1: int = 0,
+        alpha: float = 0.0,
+        op_code: int = 0,
+        interp_mode: int = 0,
+        flags: int = 0,
+        synchronize: bool = False,
+    ) -> None: ...
     # One-shot batch dispatchers (zero-copy PEP 3118 input borrow)
     def dispatch_vec_add(self, a: FloatSeq, b: FloatSeq) -> VersorBufferF32: ...
     def dispatch_silu_mul(self, gate: FloatSeq, up: FloatSeq) -> VersorBufferF32: ...
@@ -698,9 +713,23 @@ class GpuComputeContext:
         b: Optional[Float2D] = None,
         op_code: int = 0,
     ) -> VersorBufferF32: ...
+    def dispatch_spectral_align_batch(
+        self,
+        a: FloatSeq,
+        b: FloatSeq,
+        n_a: int,
+        n_b: int = 0,
+        param0: int = 0,
+        param1: int = 0,
+        alpha: float = 0.0,
+        op_code: int = 0,
+        interp_mode: int = 0,
+        flags: int = 0,
+    ) -> VersorBufferF32: ...
 
 UniversalComputeContext = GpuComputeContext
 
 stat_manifold: Any
 manifold_grid: Any
 latent_geometry: Any
+spectral_field: Any

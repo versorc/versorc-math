@@ -44,6 +44,7 @@ from ._versorc_math import (
 from . import ganja
 from . import latent_geometry
 from . import manifold_grid
+from . import spectral_field
 from . import stat_manifold
 from . import workflows
 from .catalog import catalog
@@ -99,6 +100,7 @@ __all__ = [
     "stat_manifold",
     "manifold_grid",
     "latent_geometry",
+    "spectral_field",
     "workflows",
     "catalog",
     "audit",

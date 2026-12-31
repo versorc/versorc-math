@@ -18,3 +18,6 @@ uv.lock
 .pytest_cache/
 *.sp2bin
 /data/sp2_oracles/
+
+# Local internal projects (never pushed to GitHub)
+/intern-proj/

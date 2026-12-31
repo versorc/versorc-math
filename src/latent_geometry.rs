@@ -24,11 +24,13 @@
 //!   Wraps `FisherTrajectory64` across layers `0..L` to identify early-exit layers,
 //!   low-curvature geodesic block fusion spans, and adaptive precision routing priorities.
 
+use crate::kernels::{VrcQuire64, VRC_META_PRECISION_DROP, VRC_META_SATURATED};
 use crate::quantization::clifford_4bit_dp4a::Clifford4Dp4aPair128;
 use crate::quantization::e8_dp4a::E8Dp4aPair128;
 use crate::quantization::turboquant::{KvQ8Block64, TurboQuantBlock64};
-use crate::stat_manifold::{FisherTrajectory64, StatManifoldError};
-use crate::versor::DyadicWalshVersor;
+use crate::reduction::CartanDieudonneDecomposer;
+use crate::stat_manifold::{binary_exp_f64, scale_pow2_exact, FisherTrajectory64, StatManifoldError};
+use crate::versor::{DyadicWalshVersor, HouseholderChain};
 use std::error::Error;
 use std::fmt;
 
@@ -2320,4 +2322,663 @@ pub fn analyze_layer_attractors(
     k: usize,
 ) -> Result<FullLayerAttractorAudit, LatentGeometryError> {
     analyze_layer_attractors_with_options(layers, n_samples, labels, k, false)
+}
+
+// ============================================================================
+// ORTHOGONAL PROCRUSTES ALIGNMENT (ONE-SIDED JACOBI SVD, PURE RUST F64)
+// ============================================================================
+
+/// Result of orthogonal (or semi-orthogonal / proper `SO(d)`) Procrustes alignment
+/// minimizing `||A * R - B||_F` (matching `scipy.linalg.orthogonal_procrustes`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcrustesResult {
+    /// Alignment matrix `R` stored row-major (`rows = dim_a`, `cols = dim_b`).
+    pub matrix: Vec<f64>,
+    pub rows: usize,
+    pub cols: usize,
+    /// Singular values of `M = A^T B` sorted in descending order (`len = min(dim_a, dim_b)`).
+    pub singular_values: Vec<f64>,
+    /// Signed sum of singular values (`sum(sigma)`, or subtracting `2*sigma_last` if flipped).
+    pub trace_sigma: f64,
+    /// Frobenius alignment residual `||A * R - B||_F` (or `NaN` when solved from cross-cov only).
+    pub residual_fro: f64,
+    /// Orthogonality error `||R^T R - I||_F` (when `rows >= cols`) or `||R R^T - I||_F`.
+    pub orthogonality_error_fro: f64,
+    /// Determinant of `R` when square (`rows == cols`), else `None`.
+    pub determinant: Option<f64>,
+    /// Whether the smallest singular vector was negated to enforce `det(R) = +1`.
+    pub proper_rotation_flipped: bool,
+    /// Number of one-sided Jacobi sweeps executed.
+    pub sweeps: usize,
+    /// Whether all off-diagonal column pairs converged below tolerance.
+    pub converged: bool,
+}
+
+impl ProcrustesResult {
+    /// Factorizes a square orthogonal alignment matrix `R in O(d)` into at most `d`
+    /// 1-versor Householder reflections using `CartanDieudonneDecomposer` (`f32`).
+    pub fn to_householder_chain(&self) -> Result<HouseholderChain, LatentGeometryError> {
+        if self.rows != self.cols {
+            return Err(LatentGeometryError::InvalidParameter);
+        }
+        let mat_f32: Vec<f32> = self.matrix.iter().map(|&v| v as f32).collect();
+        Ok(CartanDieudonneDecomposer::decompose_orthogonal(
+            &mat_f32, self.rows,
+        ))
+    }
+}
+
+/// Computes `det(A)` for a square row-major matrix via partial-pivoting Gaussian elimination.
+fn det_f64_square(matrix: &[f64], n: usize) -> f64 {
+    if n == 0 {
+        return 1.0;
+    }
+    let mut a = matrix.to_vec();
+    let mut sign = 1.0f64;
+    for k in 0..n {
+        let mut pivot_row = k;
+        let mut pivot_abs = a[k * n + k].abs();
+        for r in (k + 1)..n {
+            let v = a[r * n + k].abs();
+            if v > pivot_abs {
+                pivot_abs = v;
+                pivot_row = r;
+            }
+        }
+        if pivot_abs == 0.0 || !pivot_abs.is_finite() {
+            return 0.0;
+        }
+        if pivot_row != k {
+            for c in k..n {
+                a.swap(k * n + c, pivot_row * n + c);
+            }
+            sign = -sign;
+        }
+        let pivot = a[k * n + k];
+        for r in (k + 1)..n {
+            let factor = a[r * n + k] / pivot;
+            a[r * n + k] = 0.0;
+            for c in (k + 1)..n {
+                a[r * n + c] -= factor * a[k * n + c];
+            }
+        }
+    }
+    let mut det = sign;
+    for k in 0..n {
+        det *= a[k * n + k];
+    }
+    det
+}
+
+/// Two-pass Modified Gram-Schmidt orthonormal completion for rank-deficient columns of `U`.
+fn complete_orthonormal_columns(u_cols: &mut [Vec<f64>], rows: usize, valid_flags: &[bool]) {
+    let ncols = u_cols.len();
+    let project_out = |cand: &mut [f64], done: &[usize], cols: &[Vec<f64>]| {
+        for _pass in 0..2 {
+            for &j in done {
+                let basis = &cols[j];
+                let mut dot = 0.0f64;
+                for r in 0..rows {
+                    dot += basis[r] * cand[r];
+                }
+                for r in 0..rows {
+                    cand[r] -= dot * basis[r];
+                }
+            }
+        }
+    };
+
+    let mut done: Vec<usize> = (0..ncols).filter(|&j| valid_flags[j]).collect();
+    for j in 0..ncols {
+        if valid_flags[j] {
+            continue;
+        }
+        let mut found = false;
+        for e in 0..rows {
+            let mut cand = vec![0.0f64; rows];
+            cand[e] = 1.0;
+            project_out(&mut cand, &done, u_cols);
+            let norm = cand.iter().map(|&v| v * v).sum::<f64>().sqrt();
+            if norm > 1e-6 {
+                let inv = 1.0 / norm;
+                for v in &mut cand {
+                    *v *= inv;
+                }
+                u_cols[j] = cand;
+                done.push(j);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            // Fallback search using deterministic pseudo-random direction
+            let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ (j as u64);
+            let mut cand = vec![0.0f64; rows];
+            for r in 0..rows {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                cand[r] = ((state >> 11) as f64 / (1u64 << 53) as f64) - 0.5;
+            }
+            project_out(&mut cand, &done, u_cols);
+            let norm = cand.iter().map(|&v| v * v).sum::<f64>().sqrt();
+            if norm > 0.0 {
+                let inv = 1.0 / norm;
+                for v in &mut cand {
+                    *v *= inv;
+                }
+            }
+            u_cols[j] = cand;
+            done.push(j);
+        }
+    }
+}
+
+/// Thin SVD `M = U * diag(S) * V^T` via one-sided Jacobi rotations (requires `rows >= cols`).
+/// Avoids squaring the condition number `kappa(M)^2` of normal-equation eigensolvers.
+fn thin_svd_jacobi_tall(
+    mat: &[f64],
+    rows: usize,
+    cols: usize,
+    tol: f64,
+    max_sweeps: usize,
+) -> (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>, usize, bool) {
+    debug_assert!(rows >= cols);
+    // Column-major working copies of W (= M initially) and V (= I initially)
+    let mut w_cols: Vec<Vec<f64>> = (0..cols)
+        .map(|c| (0..rows).map(|r| mat[r * cols + c]).collect())
+        .collect();
+    let mut v_cols: Vec<Vec<f64>> = (0..cols)
+        .map(|c| {
+            let mut v = vec![0.0f64; cols];
+            v[c] = 1.0;
+            v
+        })
+        .collect();
+
+    let mut converged = false;
+    let mut sweeps_done = 0usize;
+    for sweep in 0..max_sweeps {
+        sweeps_done = sweep + 1;
+        let mut rotated = false;
+        for p in 0..cols {
+            for q in (p + 1)..cols {
+                let mut app = 0.0f64;
+                let mut aqq = 0.0f64;
+                let mut apq = 0.0f64;
+                for r in 0..rows {
+                    let wp = w_cols[p][r];
+                    let wq = w_cols[q][r];
+                    app += wp * wp;
+                    aqq += wq * wq;
+                    apq += wp * wq;
+                }
+                let denom = (app * aqq).sqrt();
+                if denom == 0.0 || apq.abs() <= tol * denom {
+                    continue;
+                }
+                rotated = true;
+                let zeta = (aqq - app) / (2.0 * apq);
+                let sign_z = if zeta >= 0.0 { 1.0 } else { -1.0 };
+                let t = sign_z / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+
+                for r in 0..rows {
+                    let wp = w_cols[p][r];
+                    let wq = w_cols[q][r];
+                    w_cols[p][r] = c * wp - s * wq;
+                    w_cols[q][r] = s * wp + c * wq;
+                }
+                for r in 0..cols {
+                    let vp = v_cols[p][r];
+                    let vq = v_cols[q][r];
+                    v_cols[p][r] = c * vp - s * vq;
+                    v_cols[q][r] = s * vp + c * vq;
+                }
+            }
+        }
+        if !rotated {
+            converged = true;
+            break;
+        }
+    }
+
+    let mut norms: Vec<f64> = w_cols
+        .iter()
+        .map(|col| col.iter().map(|&v| v * v).sum::<f64>().sqrt())
+        .collect();
+    let mut order: Vec<usize> = (0..cols).collect();
+    order.sort_by(|&i, &j| norms[j].total_cmp(&norms[i]).then_with(|| i.cmp(&j)));
+
+    let max_sigma = order.first().map_or(0.0, |&i| norms[i]);
+    let rank_tol = max_sigma * 1e-13;
+    let mut u_sorted = Vec::with_capacity(cols);
+    let mut v_sorted = Vec::with_capacity(cols);
+    let mut s_sorted = Vec::with_capacity(cols);
+    let mut valid_flags = Vec::with_capacity(cols);
+
+    for &idx in &order {
+        let sigma = norms[idx];
+        s_sorted.push(sigma);
+        v_sorted.push(std::mem::take(&mut v_cols[idx]));
+        if sigma > rank_tol && sigma > 0.0 {
+            let inv = 1.0 / sigma;
+            let mut u = std::mem::take(&mut w_cols[idx]);
+            for x in &mut u {
+                *x *= inv;
+            }
+            u_sorted.push(u);
+            valid_flags.push(true);
+        } else {
+            u_sorted.push(vec![0.0f64; rows]);
+            valid_flags.push(false);
+        }
+        norms[idx] = 0.0;
+    }
+
+    if valid_flags.iter().any(|&v| !v) {
+        complete_orthonormal_columns(&mut u_sorted, rows, &valid_flags);
+    }
+
+    (u_sorted, s_sorted, v_sorted, sweeps_done, converged)
+}
+
+/// Computes `||R^T R - I||_F` (when `rows >= cols`) or `||R R^T - I||_F` (when `rows < cols`).
+fn orthogonality_error(r_mat: &[f64], rows: usize, cols: usize) -> f64 {
+    let mut sum_sq = 0.0f64;
+    if rows >= cols {
+        for i in 0..cols {
+            for j in 0..cols {
+                let mut dot = 0.0f64;
+                for k in 0..rows {
+                    dot += r_mat[k * cols + i] * r_mat[k * cols + j];
+                }
+                let target = if i == j { 1.0 } else { 0.0 };
+                let d = dot - target;
+                sum_sq += d * d;
+            }
+        }
+    } else {
+        for i in 0..rows {
+            for j in 0..rows {
+                let mut dot = 0.0f64;
+                for k in 0..cols {
+                    dot += r_mat[i * cols + k] * r_mat[j * cols + k];
+                }
+                let target = if i == j { 1.0 } else { 0.0 };
+                let d = dot - target;
+                sum_sq += d * d;
+            }
+        }
+    }
+    sum_sq.sqrt()
+}
+
+/// Solves orthogonal (or proper `SO(d)`) Procrustes directly from the cross-covariance
+/// matrix `M = A^T B` of shape `[dim_a, dim_b]`, matching `scipy.linalg.orthogonal_procrustes`.
+pub fn orthogonal_procrustes_from_cross_cov(
+    cross_cov: &[f64],
+    dim_a: usize,
+    dim_b: usize,
+    proper_rotation: bool,
+    tol: f64,
+    max_sweeps: usize,
+) -> Result<ProcrustesResult, LatentGeometryError> {
+    if dim_a == 0 || dim_b == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    let expected = dim_a
+        .checked_mul(dim_b)
+        .ok_or(LatentGeometryError::InvalidParameter)?;
+    if cross_cov.len() != expected {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected,
+            got: cross_cov.len(),
+        });
+    }
+    if cross_cov.iter().any(|v| !v.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+    if !tol.is_finite() || tol <= 0.0 || max_sweeps == 0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    if proper_rotation && dim_a != dim_b {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+
+    let (mut r_mat, singular_values, sweeps, converged, flipped, det_opt) = if dim_a >= dim_b {
+        let (mut u_cols, s_vals, v_cols, sweeps, conv) =
+            thin_svd_jacobi_tall(cross_cov, dim_a, dim_b, tol, max_sweeps);
+        let build_r = |uc: &[Vec<f64>], vc: &[Vec<f64>]| -> Vec<f64> {
+            let mut r = vec![0.0f64; dim_a * dim_b];
+            for i in 0..dim_a {
+                for j in 0..dim_b {
+                    let mut acc = 0.0f64;
+                    for k in 0..dim_b {
+                        acc += uc[k][i] * vc[k][j];
+                    }
+                    r[i * dim_b + j] = acc;
+                }
+            }
+            r
+        };
+        let mut r = build_r(&u_cols, &v_cols);
+        let mut flipped = false;
+        let det_opt = if dim_a == dim_b {
+            let mut d = det_f64_square(&r, dim_a);
+            if proper_rotation && d < 0.0 {
+                let last = dim_b - 1;
+                for x in &mut u_cols[last] {
+                    *x = -*x;
+                }
+                r = build_r(&u_cols, &v_cols);
+                d = det_f64_square(&r, dim_a);
+                flipped = true;
+            }
+            Some(d)
+        } else {
+            None
+        };
+        (r, s_vals, sweeps, conv, flipped, det_opt)
+    } else {
+        // Transpose M [dim_a, dim_b] -> M^T [dim_b, dim_a], solve thin SVD, then R = V_t * U_t^T
+        let mut mt = vec![0.0f64; dim_b * dim_a];
+        for i in 0..dim_a {
+            for j in 0..dim_b {
+                mt[j * dim_a + i] = cross_cov[i * dim_b + j];
+            }
+        }
+        let (ut_cols, s_vals, vt_cols, sweeps, conv) =
+            thin_svd_jacobi_tall(&mt, dim_b, dim_a, tol, max_sweeps);
+        let mut r = vec![0.0f64; dim_a * dim_b];
+        for i in 0..dim_a {
+            for j in 0..dim_b {
+                let mut acc = 0.0f64;
+                for k in 0..dim_a {
+                    acc += vt_cols[k][i] * ut_cols[k][j];
+                }
+                r[i * dim_b + j] = acc;
+            }
+        }
+        (r, s_vals, sweeps, conv, false, None)
+    };
+
+    let ortho_err = orthogonality_error(&r_mat, dim_a, dim_b);
+    let mut trace_sigma: f64 = singular_values.iter().sum();
+    if flipped {
+        if let Some(&s_last) = singular_values.last() {
+            trace_sigma -= 2.0 * s_last;
+        }
+    }
+    // Keep matrix immutable after diagnostics
+    r_mat.shrink_to_fit();
+
+    Ok(ProcrustesResult {
+        matrix: r_mat,
+        rows: dim_a,
+        cols: dim_b,
+        singular_values,
+        trace_sigma,
+        residual_fro: f64::NAN,
+        orthogonality_error_fro: ortho_err,
+        determinant: det_opt,
+        proper_rotation_flipped: flipped,
+        sweeps,
+        converged,
+    })
+}
+
+/// Solves orthogonal (or proper `SO(d)`) Procrustes alignment minimizing `||A * R - B||_F`
+/// for row-major matrices `A [n_samples, dim_a]` and `B [n_samples, dim_b]`.
+/// Matches `scipy.linalg.orthogonal_procrustes(A, B)` when `dim_a == dim_b` and
+/// `proper_rotation == false`.
+#[allow(clippy::too_many_arguments)]
+pub fn orthogonal_procrustes(
+    a: &[f64],
+    b: &[f64],
+    n_samples: usize,
+    dim_a: usize,
+    dim_b: usize,
+    proper_rotation: bool,
+    tol: f64,
+    max_sweeps: usize,
+) -> Result<ProcrustesResult, LatentGeometryError> {
+    if n_samples == 0 || dim_a == 0 || dim_b == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    let exp_a = n_samples
+        .checked_mul(dim_a)
+        .ok_or(LatentGeometryError::InvalidParameter)?;
+    let exp_b = n_samples
+        .checked_mul(dim_b)
+        .ok_or(LatentGeometryError::InvalidParameter)?;
+    if a.len() != exp_a {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: exp_a,
+            got: a.len(),
+        });
+    }
+    if b.len() != exp_b {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: exp_b,
+            got: b.len(),
+        });
+    }
+    if a.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+
+    // M = A^T * B [dim_a, dim_b]
+    let mut cross = vec![0.0f64; dim_a * dim_b];
+    for s in 0..n_samples {
+        let ra = &a[s * dim_a..(s + 1) * dim_a];
+        let rb = &b[s * dim_b..(s + 1) * dim_b];
+        for i in 0..dim_a {
+            let ai = ra[i];
+            let crow = &mut cross[i * dim_b..(i + 1) * dim_b];
+            for j in 0..dim_b {
+                crow[j] += ai * rb[j];
+            }
+        }
+    }
+
+    let mut res = orthogonal_procrustes_from_cross_cov(
+        &cross,
+        dim_a,
+        dim_b,
+        proper_rotation,
+        tol,
+        max_sweeps,
+    )?;
+
+    // Exact Frobenius residual ||A * R - B||_F
+    let mut res_sq = 0.0f64;
+    for s in 0..n_samples {
+        let ra = &a[s * dim_a..(s + 1) * dim_a];
+        let rb = &b[s * dim_b..(s + 1) * dim_b];
+        for j in 0..dim_b {
+            let mut pred = 0.0f64;
+            for i in 0..dim_a {
+                pred += ra[i] * res.matrix[i * dim_b + j];
+            }
+            let diff = pred - rb[j];
+            res_sq += diff * diff;
+        }
+    }
+    res.residual_fro = res_sq.sqrt();
+    Ok(res)
+}
+
+// ============================================================================
+// EXACT PAIRWISE ISOMETRY ERROR (VrcQuire64 448-BIT SUPER-ACCUMULATOR)
+// ============================================================================
+
+/// Diagnostic report for `E_iso = ||D_orig - D_desp||_F / ||D_orig||_F` accumulated
+/// via 448-bit exact integer `VrcQuire64` arithmetic.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IsometryErrorReport {
+    /// Relative Frobenius distortion `diff_fro / ref_fro`.
+    pub error: f64,
+    /// Exact Frobenius norm of residual `||D_orig - D_desp||_F`.
+    pub diff_fro: f64,
+    /// Exact Frobenius norm of reference `||D_orig||_F`.
+    pub ref_fro: f64,
+    /// Sticky `VrcQuire64` flags for the numerator accumulator.
+    pub diff_meta: u8,
+    /// Sticky `VrcQuire64` flags for the denominator accumulator.
+    pub ref_meta: u8,
+    /// Bit-0 exponent anchor used for the numerator accumulator.
+    pub diff_base_exp: i16,
+    /// Bit-0 exponent anchor used for the denominator accumulator.
+    pub ref_base_exp: i16,
+    /// Number of distance entries accumulated.
+    pub count: usize,
+    /// True if either accumulator flagged `VRC_META_PRECISION_DROP` or `VRC_META_SATURATED`.
+    pub has_quire_issue: bool,
+}
+
+#[inline]
+fn quire_meta_has_issue(meta: u8) -> bool {
+    (meta & (VRC_META_PRECISION_DROP | VRC_META_SATURATED)) != 0
+}
+
+/// Computes `E_iso = ||D_orig - D_desp||_F / ||D_orig||_F` using two `VrcQuire64`
+/// accumulators anchored at a fixed `base_exp` (useful when callers need explicit
+/// `PRECISION_DROP` / `SATURATED` checks against a chosen dynamic range).
+pub fn pairwise_isometry_error_with_base_exp(
+    d_orig: &[f64],
+    d_desp: &[f64],
+    base_exp: i16,
+) -> Result<IsometryErrorReport, LatentGeometryError> {
+    if d_orig.is_empty() {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    if d_orig.len() != d_desp.len() {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: d_orig.len(),
+            got: d_desp.len(),
+        });
+    }
+    if d_orig.iter().any(|v| !v.is_finite()) || d_desp.iter().any(|v| !v.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+
+    let mut q_diff = VrcQuire64::with_base_exp(base_exp);
+    let mut q_ref = VrcQuire64::with_base_exp(base_exp);
+    for (&o, &d) in d_orig.iter().zip(d_desp.iter()) {
+        let diff = o - d;
+        q_diff.accumulate_f64(diff * diff);
+        q_ref.accumulate_f64(o * o);
+    }
+    let ref_sq = q_ref.to_f64();
+    if ref_sq <= 0.0 || !ref_sq.is_finite() {
+        if quire_meta_has_issue(q_ref.meta) {
+            return Ok(IsometryErrorReport {
+                error: f64::NAN,
+                diff_fro: q_diff.to_f64().sqrt(),
+                ref_fro: 0.0,
+                diff_meta: q_diff.meta,
+                ref_meta: q_ref.meta,
+                diff_base_exp: base_exp,
+                ref_base_exp: base_exp,
+                count: d_orig.len(),
+                has_quire_issue: true,
+            });
+        }
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+    let diff_fro = q_diff.to_f64().max(0.0).sqrt();
+    let ref_fro = ref_sq.sqrt();
+    let has_issue = quire_meta_has_issue(q_diff.meta) || quire_meta_has_issue(q_ref.meta);
+    Ok(IsometryErrorReport {
+        error: diff_fro / ref_fro,
+        diff_fro,
+        ref_fro,
+        diff_meta: q_diff.meta,
+        ref_meta: q_ref.meta,
+        diff_base_exp: base_exp,
+        ref_base_exp: base_exp,
+        count: d_orig.len(),
+        has_quire_issue: has_issue,
+    })
+}
+
+/// Computes `E_iso = ||D_orig - D_desp||_F / ||D_orig||_F` using two auto-scaled
+/// 448-bit exact `VrcQuire64` accumulators with zero-rounding power-of-two prescaling
+/// (immune to squaring overflow/underflow across `1e-300 .. 1e+300` and immune to
+/// catastrophic summation cancellation).
+pub fn pairwise_isometry_error_exact(
+    d_orig: &[f64],
+    d_desp: &[f64],
+) -> Result<IsometryErrorReport, LatentGeometryError> {
+    if d_orig.is_empty() {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    if d_orig.len() != d_desp.len() {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: d_orig.len(),
+            got: d_desp.len(),
+        });
+    }
+    let mut max_ref = 0.0f64;
+    let mut max_diff = 0.0f64;
+    for (&o, &d) in d_orig.iter().zip(d_desp.iter()) {
+        if !o.is_finite() || !d.is_finite() {
+            return Err(LatentGeometryError::NonFiniteInput);
+        }
+        max_ref = max_ref.max(o.abs());
+        max_diff = max_diff.max((o - d).abs());
+    }
+    if max_ref == 0.0 {
+        return Err(LatentGeometryError::DegenerateInput);
+    }
+
+    const AUTO_BASE_EXP: i16 = -384;
+    let exp_ref = binary_exp_f64(max_ref);
+    let mut q_ref = VrcQuire64::with_base_exp(AUTO_BASE_EXP);
+    for &o in d_orig {
+        let s = scale_pow2_exact(o, -exp_ref);
+        q_ref.accumulate_f64(s * s);
+    }
+    let ref_scaled_fro = q_ref.to_f64().max(0.0).sqrt();
+    let ref_fro = scale_pow2_exact(ref_scaled_fro, exp_ref);
+
+    if max_diff == 0.0 {
+        return Ok(IsometryErrorReport {
+            error: 0.0,
+            diff_fro: 0.0,
+            ref_fro,
+            diff_meta: 0,
+            ref_meta: q_ref.meta,
+            diff_base_exp: 0,
+            ref_base_exp: AUTO_BASE_EXP,
+            count: d_orig.len(),
+            has_quire_issue: quire_meta_has_issue(q_ref.meta),
+        });
+    }
+
+    let exp_diff = binary_exp_f64(max_diff);
+    let mut q_diff = VrcQuire64::with_base_exp(AUTO_BASE_EXP);
+    for (&o, &d) in d_orig.iter().zip(d_desp.iter()) {
+        let diff = o - d;
+        let s = scale_pow2_exact(diff, -exp_diff);
+        q_diff.accumulate_f64(s * s);
+    }
+    let diff_scaled_fro = q_diff.to_f64().max(0.0).sqrt();
+    let diff_fro = scale_pow2_exact(diff_scaled_fro, exp_diff);
+    let error = scale_pow2_exact(diff_scaled_fro / ref_scaled_fro, exp_diff - exp_ref);
+    let has_issue = quire_meta_has_issue(q_diff.meta) || quire_meta_has_issue(q_ref.meta);
+
+    Ok(IsometryErrorReport {
+        error,
+        diff_fro,
+        ref_fro,
+        diff_meta: q_diff.meta,
+        ref_meta: q_ref.meta,
+        diff_base_exp: AUTO_BASE_EXP,
+        ref_base_exp: AUTO_BASE_EXP,
+        count: d_orig.len(),
+        has_quire_issue: has_issue,
+    })
 }

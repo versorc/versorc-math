@@ -91,5 +91,29 @@ def analyze_layer_attractors(
     k: int = 5,
     centered: bool = False,
 ) -> Dict[str, Any]: ...
+def orthogonal_procrustes(
+    a: Float642D,
+    b: Float642D,
+    proper_rotation: bool = False,
+    tol: float = 1e-12,
+    max_sweeps: int = 64,
+) -> Dict[str, Any]: ...
+def orthogonal_procrustes_from_cross_cov(
+    cross_cov: Float642D,
+    proper_rotation: bool = False,
+    tol: float = 1e-12,
+    max_sweeps: int = 64,
+) -> Dict[str, Any]: ...
+def pairwise_isometry_error_exact(
+    d_orig: Float64Seq,
+    d_desp: Float64Seq,
+    on_quire_issue: str = "raise",
+) -> Dict[str, Any]: ...
+def pairwise_isometry_error_with_base_exp(
+    d_orig: Float64Seq,
+    d_desp: Float64Seq,
+    base_exp: int = -128,
+    on_quire_issue: str = "raise",
+) -> Dict[str, Any]: ...
 
 __all__: List[str]

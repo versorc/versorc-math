@@ -186,7 +186,7 @@ pub fn exact_moments_with_base_exp(
 /// Exact power-of-two IEEE 754 scale factor `2^exp` split into steps so exponents spanning
 /// the full normal/subnormal range never overflow a single exponent construction.
 #[inline]
-fn scale_pow2_exact(mut x: f64, mut exp: i32) -> f64 {
+pub(crate) fn scale_pow2_exact(mut x: f64, mut exp: i32) -> f64 {
     while exp > 1000 {
         x *= f64::from_bits(((1023 + 1000) as u64) << 52);
         exp -= 1000;
@@ -200,7 +200,7 @@ fn scale_pow2_exact(mut x: f64, mut exp: i32) -> f64 {
 
 /// Binary exponent `floor(log2(|x|))` for finite non-zero `x`.
 #[inline]
-fn binary_exp_f64(x: f64) -> i32 {
+pub(crate) fn binary_exp_f64(x: f64) -> i32 {
     let bits = x.abs().to_bits();
     let biased = ((bits >> 52) & 0x7FF) as i32;
     if biased == 0 {

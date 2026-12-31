@@ -10,16 +10,17 @@ pub use shaders::{
     CgaTransformPushConstants, Cl2BatchPushConstants, GaCl3BatchPushConstants,
     ManifoldGridBatchPushConstants, PgaTransformPushConstants, PoincareBatchPushConstants,
     QuantLatticeBatchPushConstants, QuatBatchPushConstants, RmsNormPushConstants,
-    RopePushConstants, SiluMulPushConstants, StaBatchPushConstants, StatLatentBatchPushConstants,
-    VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX, CGA_TRANSFORM_SPV,
-    CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU, GA_CL3_BATCH_PTX,
-    GA_CL3_BATCH_SPV, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
+    RopePushConstants, SiluMulPushConstants, SpectralAlignBatchPushConstants, StaBatchPushConstants,
+    StatLatentBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX,
+    CGA_TRANSFORM_SPV, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU,
+    GA_CL3_BATCH_PTX, GA_CL3_BATCH_SPV, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
     MANIFOLD_GRID_BATCH_SPV, PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, PGA_TRANSFORM_SPV,
     POINCARE_MOBIUS_BATCH_CUDA_CU, POINCARE_MOBIUS_BATCH_PTX, POINCARE_MOBIUS_BATCH_SPV,
     QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX, QUANT_LATTICE_BATCH_SPV,
     QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, QUAT_BATCH_SPV, RMSNORM_CUDA_CU, RMSNORM_PTX, RMSNORM_SPV,
     ROPE_CUDA_CU, ROPE_PTX, ROPE_SPV, SILU_MUL_CUDA_CU, SILU_MUL_PTX, SILU_MUL_SPV,
-    SLANG_CUDA_PRELUDE_CUH, STAT_LATENT_BATCH_CUDA_CU, STAT_LATENT_BATCH_PTX,
+    SLANG_CUDA_PRELUDE_CUH, SPECTRAL_ALIGN_BATCH_CUDA_CU, SPECTRAL_ALIGN_BATCH_PTX,
+    SPECTRAL_ALIGN_BATCH_SPV, STAT_LATENT_BATCH_CUDA_CU, STAT_LATENT_BATCH_PTX,
     STAT_LATENT_BATCH_SPV, STA_BATCH_CUDA_CU, STA_BATCH_PTX, STA_BATCH_SPV, VEC_ADD_CUDA_CU,
     VEC_ADD_PTX, VEC_ADD_SPV,
 };
@@ -1008,6 +1009,307 @@ pub(crate) mod common {
         }
         Ok(())
     }
+
+    #[inline]
+    fn spectral_interp_weights_f32(
+        alpha: f32,
+        interp_mode: u32,
+        na_sq: f32,
+        nb_sq: f32,
+        dot_ab: f32,
+    ) -> (f32, f32) {
+        if alpha <= 0.0 {
+            return (1.0, 0.0);
+        }
+        if alpha >= 1.0 {
+            return (0.0, 1.0);
+        }
+        if interp_mode == 0 || na_sq <= 0.0 || nb_sq <= 0.0 {
+            return (1.0 - alpha, alpha);
+        }
+        let na = na_sq.sqrt();
+        let nb = nb_sq.sqrt();
+        let r_interp = ((1.0 - alpha) * na.ln() + alpha * nb.ln()).exp();
+        let cos_t = (dot_ab / (na * nb)).clamp(-1.0, 1.0);
+        let theta = cos_t.acos();
+        if theta < 1e-4 {
+            let va = (1.0 - alpha) / na;
+            let vb = alpha / nb;
+            let n_mix = (va * va * na_sq + vb * vb * nb_sq + 2.0 * va * vb * dot_ab)
+                .max(1e-30)
+                .sqrt();
+            let scale = r_interp / n_mix;
+            (va * scale, vb * scale)
+        } else if cos_t < -0.99 {
+            (1.0 - alpha, alpha)
+        } else {
+            let sin_t = theta.sin();
+            (
+                r_interp * (((1.0 - alpha) * theta).sin() / sin_t) / na,
+                r_interp * ((alpha * theta).sin() / sin_t) / nb,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn validate_spectral_align_batch(
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        param0: usize,
+        param1: usize,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+        out: &[f32],
+    ) -> Result<u32, String> {
+        if op_code > 3 {
+            return Err(format!(
+                "Invalid spectral_align_batch op_code {} (expected 0..=3)",
+                op_code
+            ));
+        }
+        let (need_a, need_b, need_out, work_items) = match op_code {
+            0 => {
+                if interp_mode > 1 {
+                    return Err(format!(
+                        "GPU walsh_deploy supports interp_mode 0 (linear) or 1 (polar_geodesic), got {}",
+                        interp_mode
+                    ));
+                }
+                if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+                    return Err("alpha must be finite and in [0.0, 1.0]".to_string());
+                }
+                let (rows, dim, k, blk) = (n_a, n_b, param0, param1);
+                if rows == 0 || dim == 0 {
+                    return Ok(0);
+                }
+                if blk < 2 || !blk.is_power_of_two() || !dim.is_multiple_of(blk) {
+                    return Err(format!(
+                        "Invalid Walsh block_size ({blk}) for dim ({dim})"
+                    ));
+                }
+                if k == 0 || k > dim {
+                    return Err(format!("Invalid top_k ({k}) for dim ({dim})"));
+                }
+                let rk = rows
+                    .checked_mul(k)
+                    .ok_or_else(|| "walsh_deploy coeff overflow".to_string())?;
+                let na = k
+                    .checked_add(rk)
+                    .ok_or_else(|| "walsh_deploy a_buf overflow".to_string())?;
+                let signs_len = if (flags & 1) != 0 { dim } else { 0 };
+                let nb = rk
+                    .checked_add(signs_len)
+                    .ok_or_else(|| "walsh_deploy b_buf overflow".to_string())?;
+                let out_n = rows
+                    .checked_mul(dim)
+                    .ok_or_else(|| "walsh_deploy out overflow".to_string())?;
+                (na, nb, out_n, out_n)
+            }
+            1 => {
+                if interp_mode > 1 {
+                    return Err(format!(
+                        "GPU dct2_deploy supports interp_mode 0 (linear) or 1 (polar_geodesic), got {}",
+                        interp_mode
+                    ));
+                }
+                if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+                    return Err("alpha must be finite and in [0.0, 1.0]".to_string());
+                }
+                let (rows, cols, mr, mc) = (n_a, n_b, param0, param1);
+                if rows < 2 || cols < 2 || mr == 0 || mc == 0 || mr > rows || mc > cols {
+                    return Err("Invalid dct2_deploy dimensions or mode counts".to_string());
+                }
+                let modes = mr
+                    .checked_mul(mc)
+                    .ok_or_else(|| "dct2_deploy modes overflow".to_string())?;
+                let out_n = rows
+                    .checked_mul(cols)
+                    .ok_or_else(|| "dct2_deploy out overflow".to_string())?;
+                (modes, modes, out_n, out_n)
+            }
+            2 => {
+                let (ns, da, db) = (n_a, n_b, param0);
+                if da == 0 || db == 0 {
+                    return Err("procrustes_apply requires dim_a > 0 and dim_b > 0".to_string());
+                }
+                let na = ns
+                    .checked_mul(da)
+                    .ok_or_else(|| "procrustes_apply a overflow".to_string())?;
+                let nb = da
+                    .checked_mul(db)
+                    .ok_or_else(|| "procrustes_apply b overflow".to_string())?;
+                let out_n = ns
+                    .checked_mul(db)
+                    .ok_or_else(|| "procrustes_apply out overflow".to_string())?;
+                (na, nb, out_n, out_n)
+            }
+            3 => {
+                let ng = n_a.div_ceil(64);
+                let out_n = ng
+                    .checked_mul(2)
+                    .ok_or_else(|| "isometry_partials out overflow".to_string())?;
+                (n_a, n_a, out_n, n_a)
+            }
+            _ => unreachable!(),
+        };
+        if a.len() != need_a || b.len() != need_b || out.len() != need_out {
+            return Err(format!(
+                "spectral_align_batch shape mismatch (op={op_code}: a={} vs {need_a}, b={} vs {need_b}, out={} vs {need_out})",
+                a.len(),
+                b.len(),
+                out.len()
+            ));
+        }
+        checked_u32(work_items, "spectral_align_batch work_items")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cpu_spectral_align_batch_into(
+        a: &[f32],
+        b: &[f32],
+        n_a: usize,
+        n_b: usize,
+        param0: usize,
+        param1: usize,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+        out: &mut [f32],
+    ) -> Result<(), String> {
+        let work_items = validate_spectral_align_batch(
+            a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+        )?;
+        if work_items == 0 {
+            return Ok(());
+        }
+        match op_code {
+            0 => {
+                let (rows, dim, k, blk) = (n_a, n_b, param0, param1);
+                let scale = 1.0 / (blk as f32).sqrt();
+                let has_signs = (flags & 1) != 0;
+                for r in 0..rows {
+                    let ca = &a[k + r * k..k + (r + 1) * k];
+                    let cb = &b[r * k..(r + 1) * k];
+                    let (wa, wb) = if interp_mode == 1 && alpha > 0.0 && alpha < 1.0 {
+                        let mut na_sq = 0.0f32;
+                        let mut nb_sq = 0.0f32;
+                        let mut dot = 0.0f32;
+                        for m in 0..k {
+                            na_sq += ca[m] * ca[m];
+                            nb_sq += cb[m] * cb[m];
+                            dot += ca[m] * cb[m];
+                        }
+                        spectral_interp_weights_f32(alpha, 1, na_sq, nb_sq, dot)
+                    } else if alpha <= 0.0 {
+                        (1.0, 0.0)
+                    } else if alpha >= 1.0 {
+                        (0.0, 1.0)
+                    } else {
+                        (1.0 - alpha, alpha)
+                    };
+                    for c in 0..dim {
+                        let b_id = c / blk;
+                        let lc = c % blk;
+                        let mut acc = 0.0f32;
+                        for m in 0..k {
+                            let mode_idx = (a[m] + 0.5) as usize;
+                            if mode_idx / blk != b_id {
+                                continue;
+                            }
+                            let li = mode_idx % blk;
+                            let h = if ((lc & li).count_ones() & 1) == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            acc += (wa * ca[m] + wb * cb[m]) * h;
+                        }
+                        let s = if has_signs { b[rows * k + c] } else { 1.0 };
+                        out[r * dim + c] = acc * scale * s;
+                    }
+                }
+            }
+            1 => {
+                let (rows, cols, mr, mc) = (n_a, n_b, param0, param1);
+                let num_modes = mr * mc;
+                let (wa, wb) = if interp_mode == 1 && alpha > 0.0 && alpha < 1.0 {
+                    let mut na_sq = 0.0f32;
+                    let mut nb_sq = 0.0f32;
+                    let mut dot = 0.0f32;
+                    for t in 0..num_modes {
+                        na_sq += a[t] * a[t];
+                        nb_sq += b[t] * b[t];
+                        dot += a[t] * b[t];
+                    }
+                    spectral_interp_weights_f32(alpha, 1, na_sq, nb_sq, dot)
+                } else if alpha <= 0.0 {
+                    (1.0, 0.0)
+                } else if alpha >= 1.0 {
+                    (0.0, 1.0)
+                } else {
+                    (1.0 - alpha, alpha)
+                };
+                let nr0 = 1.0 / (rows as f32).sqrt();
+                let nrk = (2.0 / rows as f32).sqrt();
+                let nc0 = 1.0 / (cols as f32).sqrt();
+                let nck = (2.0 / cols as f32).sqrt();
+                for r in 0..rows {
+                    let pir = (std::f32::consts::PI / rows as f32) * (r as f32 + 0.5);
+                    for c in 0..cols {
+                        let pic = (std::f32::consts::PI / cols as f32) * (c as f32 + 0.5);
+                        let mut acc = 0.0f32;
+                        for m in 0..mr {
+                            let br = (if m == 0 { nr0 } else { nrk }) * (pir * m as f32).cos();
+                            let mut inner = 0.0f32;
+                            for n in 0..mc {
+                                let bc = (if n == 0 { nc0 } else { nck }) * (pic * n as f32).cos();
+                                let coeff = wa * a[m * mc + n] + wb * b[m * mc + n];
+                                inner += coeff * bc;
+                            }
+                            acc += br * inner;
+                        }
+                        out[r * cols + c] = acc;
+                    }
+                }
+            }
+            2 => {
+                let (ns, da, db) = (n_a, n_b, param0);
+                for row in 0..ns {
+                    let a_row = &a[row * da..(row + 1) * da];
+                    for col in 0..db {
+                        let mut acc = 0.0f32;
+                        for k in 0..da {
+                            acc += a_row[k] * b[k * db + col];
+                        }
+                        out[row * db + col] = acc;
+                    }
+                }
+            }
+            3 => {
+                let ng = n_a.div_ceil(64);
+                for g in 0..ng {
+                    let start = g * 64;
+                    let end = (start + 64).min(n_a);
+                    let mut d_sum = 0.0f32;
+                    let mut r_sum = 0.0f32;
+                    for i in start..end {
+                        let diff = a[i] - b[i];
+                        d_sum += diff * diff;
+                        r_sum += a[i] * a[i];
+                    }
+                    out[g * 2] = d_sum;
+                    out[g * 2 + 1] = r_sum;
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "vulkan")]
@@ -1049,6 +1351,7 @@ pub mod vulkan {
         QuantLatticeBatch,
         ManifoldGridBatch,
         StatLatentBatch,
+        SpectralAlignBatch,
     }
 
     struct KernelSpec {
@@ -1131,6 +1434,12 @@ pub mod vulkan {
                     spirv: STAT_LATENT_BATCH_SPV,
                     binding_count: 3,
                     push_constant_size: std::mem::size_of::<StatLatentBatchPushConstants>() as u32,
+                },
+                Self::SpectralAlignBatch => KernelSpec {
+                    spirv: SPECTRAL_ALIGN_BATCH_SPV,
+                    binding_count: 3,
+                    push_constant_size: std::mem::size_of::<SpectralAlignBatchPushConstants>()
+                        as u32,
                 },
             }
         }
@@ -3431,6 +3740,59 @@ pub mod vulkan {
                 &mut slots,
                 bytemuck::bytes_of(&pc),
                 [n_out_u32.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
+            )
+        }
+
+        /// Dispatches deployable spectral fields, Procrustes apply, or isometry partials (`0..=3`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch_spectral_align_batch_into(
+            &self,
+            a: &[f32],
+            b: &[f32],
+            n_a: usize,
+            n_b: usize,
+            param0: usize,
+            param1: usize,
+            alpha: f32,
+            op_code: u32,
+            interp_mode: u32,
+            flags: u32,
+            out: &mut [f32],
+        ) -> Result<(), String> {
+            let work_items = crate::gpu::common::validate_spectral_align_batch(
+                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+            )?;
+            if work_items == 0 {
+                return Ok(());
+            }
+            let a_size = checked_buffer_size::<f32>(a.len())?;
+            let b_size = checked_buffer_size::<f32>(b.len())?;
+            let pc = SpectralAlignBatchPushConstants::new(
+                n_a as u32,
+                n_b as u32,
+                param0 as u32,
+                param1 as u32,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+            );
+            let mut slots = [
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(a),
+                    size: a_size,
+                },
+                BufferSlot::ReadOnly {
+                    data: bytemuck::cast_slice(b),
+                    size: b_size,
+                },
+                BufferSlot::WriteOnly(bytemuck::cast_slice_mut(out)),
+            ];
+            self.execute_kernel(
+                ComputeKernel::SpectralAlignBatch,
+                &mut slots,
+                bytemuck::bytes_of(&pc),
+                [work_items.div_ceil(WORKGROUP_SIZE_1D), 1, 1],
             )
         }
     }

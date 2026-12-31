@@ -5318,6 +5318,263 @@ impl PyGpuComputeContext {
             }
         })
     }
+
+    /// Persistent device-resident dispatch for `spectral_align_batch` (`0..=3`):
+    /// `0=walsh_deploy`, `1=dct2_deploy`, `2=procrustes_apply`, `3=isometry_partials`.
+    #[pyo3(signature = (a, b, out, n_a, n_b = 0, param0 = 0, param1 = 0, alpha = 0.0, op_code = 0, interp_mode = 0, flags = 0, synchronize = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_spectral_align_batch_device(
+        &self,
+        a: &PyDeviceBufferF32,
+        b: &PyDeviceBufferF32,
+        out: &PyDeviceBufferF32,
+        n_a: u32,
+        n_b: u32,
+        param0: u32,
+        param1: u32,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+        synchronize: bool,
+    ) -> PyResult<()> {
+        let (in_a_need, in_b_need, out_need, work_items) = match op_code {
+            0 => {
+                if interp_mode > 1 || !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+                    return Err(PyValueError::new_err(
+                        "Invalid walsh_deploy alpha or interp_mode",
+                    ));
+                }
+                let (rows, dim, k, blk) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                if blk < 2 || !blk.is_power_of_two() || !dim.is_multiple_of(blk) || k == 0 || k > dim {
+                    return Err(PyValueError::new_err(
+                        "Invalid walsh_deploy block_size or top_k",
+                    ));
+                }
+                let rk = rows.checked_mul(k).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let na = k.checked_add(rk).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let nb = rk
+                    .checked_add(if (flags & 1) != 0 { dim } else { 0 })
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let on = rows.checked_mul(dim).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                (na, nb, on, on)
+            }
+            1 => {
+                if interp_mode > 1 || !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+                    return Err(PyValueError::new_err(
+                        "Invalid dct2_deploy alpha or interp_mode",
+                    ));
+                }
+                let (rows, cols, mr, mc) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                if rows < 2 || cols < 2 || mr == 0 || mc == 0 || mr > rows || mc > cols {
+                    return Err(PyValueError::new_err("Invalid dct2_deploy dimensions"));
+                }
+                let modes = mr.checked_mul(mc).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let on = rows.checked_mul(cols).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                (modes, modes, on, on)
+            }
+            2 => {
+                let (ns, da, db) = (n_a as usize, n_b as usize, param0 as usize);
+                let na = ns.checked_mul(da).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let nb = da.checked_mul(db).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let on = ns.checked_mul(db).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                if da == 0 || db == 0 {
+                    return Err(PyValueError::new_err("dim_a and dim_b must be > 0"));
+                }
+                (na, nb, on, on)
+            }
+            3 => {
+                let len = n_a as usize;
+                let ng = len.div_ceil(64);
+                (len, len, ng * 2, len)
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid spectral_align_batch op_code {} (expected 0..=3)",
+                    op_code
+                )));
+            }
+        };
+        if a.__len__() < in_a_need || b.__len__() < in_b_need || out.__len__() < out_need {
+            return Err(PyValueError::new_err(format!(
+                "DeviceBufferF32 too small (a={} < {}, b={} < {}, out={} < {})",
+                a.__len__(),
+                in_a_need,
+                b.__len__(),
+                in_b_need,
+                out.__len__(),
+                out_need
+            )));
+        }
+        if std::ptr::eq(a, out) || std::ptr::eq(b, out) {
+            return Err(PyValueError::new_err(
+                "Output buffer must not alias input buffers",
+            ));
+        }
+        match (self.inner.as_ref(), &a.storage, &b.storage, &out.storage) {
+            #[cfg(feature = "cuda")]
+            (
+                UniversalComputeContext::Cuda(rt),
+                DeviceBufferStorage::Cuda { buf: ab, .. },
+                DeviceBufferStorage::Cuda { buf: bb, .. },
+                DeviceBufferStorage::Cuda { buf: ob, .. },
+            ) => {
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("CUDA buffer mutex poisoned"))?;
+                let mut og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("CUDA buffer mutex poisoned"))?;
+                if std::ptr::eq(ab, bb) {
+                    rt.dispatch_spectral_align_batch_device(
+                        &ag, &ag, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags,
+                        &mut og, synchronize,
+                    )
+                } else {
+                    let bg = bb
+                        .lock()
+                        .map_err(|_| PyValueError::new_err("CUDA buffer mutex poisoned"))?;
+                    rt.dispatch_spectral_align_batch_device(
+                        &ag, &bg, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags,
+                        &mut og, synchronize,
+                    )
+                }
+                .map_err(|e| PyValueError::new_err(format!("spectral_align_batch_device: {}", e)))
+            }
+            #[cfg(feature = "vulkan")]
+            (
+                UniversalComputeContext::Vulkan(vk, _),
+                DeviceBufferStorage::Vulkan { buf: ab, .. },
+                DeviceBufferStorage::Vulkan { buf: bb, .. },
+                DeviceBufferStorage::Vulkan { buf: ob, .. },
+            ) => {
+                if work_items == 0 {
+                    return Ok(());
+                }
+                let wi_u32 = u32::try_from(work_items)
+                    .map_err(|_| PyValueError::new_err("Work items exceed u32"))?;
+                let ag = ab
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let og = ob
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                let pc = crate::gpu::shaders::SpectralAlignBatchPushConstants::new(
+                    n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags,
+                );
+                if std::ptr::eq(ab, bb) {
+                    vk.execute_kernel_persistent(
+                        crate::gpu::vulkan::ComputeKernel::SpectralAlignBatch,
+                        &[&ag, &ag, &og],
+                        bytemuck::bytes_of(&pc),
+                        [wi_u32.div_ceil(64), 1, 1],
+                        synchronize,
+                    )
+                } else {
+                    let bg = bb
+                        .lock()
+                        .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
+                    vk.execute_kernel_persistent(
+                        crate::gpu::vulkan::ComputeKernel::SpectralAlignBatch,
+                        &[&ag, &bg, &og],
+                        bytemuck::bytes_of(&pc),
+                        [wi_u32.div_ceil(64), 1, 1],
+                        synchronize,
+                    )
+                }
+                .map_err(|e| PyValueError::new_err(format!("spectral_align_batch_device: {}", e)))
+            }
+            (
+                _,
+                DeviceBufferStorage::Host { data: ad },
+                DeviceBufferStorage::Host { data: bd },
+                DeviceBufferStorage::Host { data: od },
+            ) => {
+                let ag = ad
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                let mut og = od
+                    .lock()
+                    .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                if std::ptr::eq(ad, bd) {
+                    crate::gpu::common::cpu_spectral_align_batch_into(
+                        &ag[..in_a_need],
+                        &ag[..in_b_need],
+                        n_a as usize,
+                        n_b as usize,
+                        param0 as usize,
+                        param1 as usize,
+                        alpha,
+                        op_code,
+                        interp_mode,
+                        flags,
+                        &mut og[..out_need],
+                    )
+                } else {
+                    let bg = bd
+                        .lock()
+                        .map_err(|_| PyValueError::new_err("Host buffer mutex poisoned"))?;
+                    crate::gpu::common::cpu_spectral_align_batch_into(
+                        &ag[..in_a_need],
+                        &bg[..in_b_need],
+                        n_a as usize,
+                        n_b as usize,
+                        param0 as usize,
+                        param1 as usize,
+                        alpha,
+                        op_code,
+                        interp_mode,
+                        flags,
+                        &mut og[..out_need],
+                    )
+                }
+                .map_err(|e| PyValueError::new_err(format!("spectral_align_batch_device: {}", e)))
+            }
+            #[cfg(any(feature = "cuda", feature = "vulkan"))]
+            _ => Err(PyValueError::new_err(
+                "Mismatched DeviceBufferF32 storage tier or backend",
+            )),
+        }
+    }
+
+    /// One-shot dispatch for `spectral_align_batch` (`0=walsh_deploy`, `1=dct2_deploy`,
+    /// `2=procrustes_apply`, `3=isometry_partials`).
+    #[pyo3(signature = (a, b, n_a, n_b = 0, param0 = 0, param1 = 0, alpha = 0.0, op_code = 0, interp_mode = 0, flags = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_spectral_align_batch(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        n_a: usize,
+        n_b: usize,
+        param0: usize,
+        param1: usize,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+    ) -> PyResult<VersorBufferF32> {
+        with_f32_slice_1d(py, a, |a_flat| {
+            with_f32_slice_1d(py, b, |b_flat| {
+                let out = self
+                    .inner
+                    .dispatch_spectral_align_batch(
+                        a_flat, b_flat, n_a, n_b, param0, param1, alpha, op_code, interp_mode,
+                        flags,
+                    )
+                    .map_err(|e| {
+                        PyValueError::new_err(format!("spectral_align_batch failed: {}", e))
+                    })?;
+                match op_code {
+                    0 | 1 => VersorBufferF32::from_vec_2d(out, n_a, n_b),
+                    2 => VersorBufferF32::from_vec_2d(out, n_a, param0),
+                    3 => VersorBufferF32::from_vec_2d(out, n_a.div_ceil(64), 2),
+                    _ => Ok(VersorBufferF32::from_vec_1d(out)),
+                }
+            })
+        })
+    }
 }
 
 // ============================================================================
