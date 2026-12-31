@@ -416,8 +416,213 @@ fn dot_e8_group64_prepared_scalar(codes: &[u32; 4], x_lo: &[i8; 32], x_hi: &[i8;
     acc
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_e8_group64_avx2(
+    codes_ptr: *const u8,
+    xl: core::arch::x86_64::__m256i,
+    xh: core::arch::x86_64::__m256i,
+    sum_x: i32,
+) -> i32 {
+    use core::arch::x86_64::*;
+    let m03 = _mm_set1_epi8(0x03);
+    let ones_16 = _mm256_set1_epi16(1);
+    let v = _mm_loadu_si128(codes_ptr as *const __m128i);
+    let u0 = _mm_and_si128(v, m03);
+    let u1 = _mm_and_si128(_mm_srli_epi16(v, 2), m03);
+    let u2 = _mm_and_si128(_mm_srli_epi16(v, 4), m03);
+    let u3 = _mm_and_si128(_mm_srli_epi16(v, 6), m03);
+    let u_lo = _mm256_set_m128i(_mm_unpackhi_epi32(u0, u2), _mm_unpacklo_epi32(u0, u2));
+    let u_hi = _mm256_set_m128i(_mm_unpackhi_epi32(u1, u3), _mm_unpacklo_epi32(u1, u3));
+    let sum_u = _mm256_add_epi32(
+        _mm256_madd_epi16(_mm256_maddubs_epi16(u_lo, xl), ones_16),
+        _mm256_madd_epi16(_mm256_maddubs_epi16(u_hi, xh), ones_16),
+    );
+    let s128 = _mm_add_epi32(
+        _mm256_castsi256_si128(sum_u),
+        _mm256_extracti128_si256(sum_u, 1),
+    );
+    let s64 = _mm_add_epi32(s128, _mm_srli_si128(s128, 8));
+    let s32 = _mm_add_epi32(s64, _mm_srli_si128(s64, 4));
+    let dot_u = _mm_cvtsi128_si32(s32);
+    (dot_u << 1) - 3 * sum_x
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_row_e8_prepared_avx2(
+    row_bytes: &[u8],
+    pairs: usize,
+    prep: &PreparedClifford4Input,
+) -> f32 {
+    use core::arch::x86_64::*;
+    let mut sum = 0.0f32;
+    let base_ptr = row_bytes.as_ptr();
+    for p in 0..pairs {
+        let p_ptr = base_ptr.add(p * E8_DP4A_PAIR_BYTES);
+        let sc_bits = (p_ptr as *const u32).read_unaligned();
+        let ws0 = f16_to_f32((sc_bits & 0xFFFF) as u16);
+        let ws1 = f16_to_f32((sc_bits >> 16) as u16);
+        let g0 = p * 2;
+        let xs0 = *prep.scales.get_unchecked(g0);
+        if xs0 > 0.0 {
+            let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g0).as_ptr() as *const __m256i);
+            let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g0).as_ptr() as *const __m256i);
+            let a0 =
+                dot_e8_group64_avx2(p_ptr.add(4), xl, xh, *prep.q8_sum_x8.get_unchecked(g0) >> 3);
+            sum += (a0 as f32) * (ws0 * xs0);
+        }
+        let g1 = g0 + 1;
+        let xs1 = *prep.scales.get_unchecked(g1);
+        if xs1 > 0.0 {
+            let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g1).as_ptr() as *const __m256i);
+            let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g1).as_ptr() as *const __m256i);
+            let a1 =
+                dot_e8_group64_avx2(p_ptr.add(20), xl, xh, *prep.q8_sum_x8.get_unchecked(g1) >> 3);
+            sum += (a1 as f32) * (ws1 * xs1);
+        }
+    }
+    sum
+}
+
+/// 4-row register-blocked AVX2 + FMA + F16C E8-DP4A matvec kernel.
+/// Reuses `prep.q8_lo` / `prep.q8_hi` once per 4 rows, decodes all 8 FP16 scales in a single
+/// hardware `vcvtph2ps`, reduces 4 rows in parallel via `_mm256_hadd_epi32`, and subtracts
+/// `3 * sum_x` once per 4 rows (`2 * u - 3`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+unsafe fn matvec_e8_prepared_avx2_fma_f16c(
+    bytes: &[u8],
+    rows: usize,
+    pairs_per_row: usize,
+    prep: &PreparedClifford4Input,
+    out: &mut [f32],
+) {
+    use core::arch::x86_64::*;
+    let row_bytes = pairs_per_row * E8_DP4A_PAIR_BYTES;
+    let m03 = _mm_set1_epi8(0x03);
+    let ones_16 = _mm256_set1_epi16(1);
+    let base_ptr = bytes.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+
+    #[inline(always)]
+    unsafe fn unpack_and_madd(
+        ptr: *const u8,
+        m03: __m128i,
+        ones_16: __m256i,
+        xl: __m256i,
+        xh: __m256i,
+    ) -> __m256i {
+        let v = _mm_loadu_si128(ptr as *const __m128i);
+        let u0 = _mm_and_si128(v, m03);
+        let u1 = _mm_and_si128(_mm_srli_epi16(v, 2), m03);
+        let u2 = _mm_and_si128(_mm_srli_epi16(v, 4), m03);
+        let u3 = _mm_and_si128(_mm_srli_epi16(v, 6), m03);
+        let u_lo = _mm256_set_m128i(_mm_unpackhi_epi32(u0, u2), _mm_unpacklo_epi32(u0, u2));
+        let u_hi = _mm256_set_m128i(_mm_unpackhi_epi32(u1, u3), _mm_unpacklo_epi32(u1, u3));
+        _mm256_add_epi32(
+            _mm256_madd_epi16(_mm256_maddubs_epi16(u_lo, xl), ones_16),
+            _mm256_madd_epi16(_mm256_maddubs_epi16(u_hi, xh), ones_16),
+        )
+    }
+
+    let mut r = 0usize;
+    while r + 4 <= rows {
+        let mut p0 = base_ptr.add(r * row_bytes);
+        let mut p1 = p0.add(row_bytes);
+        let mut p2 = p1.add(row_bytes);
+        let mut p3 = p2.add(row_bytes);
+        let mut acc4 = _mm_setzero_ps();
+
+        for p in 0..pairs_per_row {
+            if p + 4 < pairs_per_row {
+                let pf = 4 * E8_DP4A_PAIR_BYTES;
+                _mm_prefetch(p0.add(pf) as *const i8, _MM_HINT_T0);
+                _mm_prefetch(p1.add(pf) as *const i8, _MM_HINT_T0);
+                _mm_prefetch(p2.add(pf) as *const i8, _MM_HINT_T0);
+                _mm_prefetch(p3.add(pf) as *const i8, _MM_HINT_T0);
+            }
+
+            let s0 = (p0 as *const i32).read_unaligned();
+            let s1 = (p1 as *const i32).read_unaligned();
+            let s2 = (p2 as *const i32).read_unaligned();
+            let s3 = (p3 as *const i32).read_unaligned();
+            let ws8 = _mm256_cvtph_ps(_mm_set_epi32(s3, s2, s1, s0));
+            let ws_lo = _mm256_castps256_ps128(ws8);
+            let ws_hi = _mm256_extractf128_ps(ws8, 1);
+
+            let g0 = p * 2;
+            let xs0 = *prep.scales.get_unchecked(g0);
+            if xs0 > 0.0 {
+                let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g0).as_ptr() as *const __m256i);
+                let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g0).as_ptr() as *const __m256i);
+                let sum0 = unpack_and_madd(p0.add(4), m03, ones_16, xl, xh);
+                let sum1 = unpack_and_madd(p1.add(4), m03, ones_16, xl, xh);
+                let sum2 = unpack_and_madd(p2.add(4), m03, ones_16, xl, xh);
+                let sum3 = unpack_and_madd(p3.add(4), m03, ones_16, xl, xh);
+                let h01 = _mm256_hadd_epi32(sum0, sum1);
+                let h23 = _mm256_hadd_epi32(sum2, sum3);
+                let h0123 = _mm256_hadd_epi32(h01, h23);
+                let dots4 = _mm_add_epi32(
+                    _mm256_castsi256_si128(h0123),
+                    _mm256_extracti128_si256(h0123, 1),
+                );
+                let bias0 = 3 * (*prep.q8_sum_x8.get_unchecked(g0) >> 3);
+                let dots4_sub = _mm_sub_epi32(_mm_slli_epi32(dots4, 1), _mm_set1_epi32(bias0));
+                let ws0_vec = _mm_shuffle_ps(ws_lo, ws_hi, 0b10_00_10_00);
+                acc4 = _mm_fmadd_ps(
+                    _mm_cvtepi32_ps(dots4_sub),
+                    _mm_mul_ps(ws0_vec, _mm_set1_ps(xs0)),
+                    acc4,
+                );
+            }
+
+            let g1 = g0 + 1;
+            let xs1 = *prep.scales.get_unchecked(g1);
+            if xs1 > 0.0 {
+                let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g1).as_ptr() as *const __m256i);
+                let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g1).as_ptr() as *const __m256i);
+                let sum0 = unpack_and_madd(p0.add(20), m03, ones_16, xl, xh);
+                let sum1 = unpack_and_madd(p1.add(20), m03, ones_16, xl, xh);
+                let sum2 = unpack_and_madd(p2.add(20), m03, ones_16, xl, xh);
+                let sum3 = unpack_and_madd(p3.add(20), m03, ones_16, xl, xh);
+                let h01 = _mm256_hadd_epi32(sum0, sum1);
+                let h23 = _mm256_hadd_epi32(sum2, sum3);
+                let h0123 = _mm256_hadd_epi32(h01, h23);
+                let dots4 = _mm_add_epi32(
+                    _mm256_castsi256_si128(h0123),
+                    _mm256_extracti128_si256(h0123, 1),
+                );
+                let bias1 = 3 * (*prep.q8_sum_x8.get_unchecked(g1) >> 3);
+                let dots4_sub = _mm_sub_epi32(_mm_slli_epi32(dots4, 1), _mm_set1_epi32(bias1));
+                let ws1_vec = _mm_shuffle_ps(ws_lo, ws_hi, 0b11_01_11_01);
+                acc4 = _mm_fmadd_ps(
+                    _mm_cvtepi32_ps(dots4_sub),
+                    _mm_mul_ps(ws1_vec, _mm_set1_ps(xs1)),
+                    acc4,
+                );
+            }
+
+            p0 = p0.add(E8_DP4A_PAIR_BYTES);
+            p1 = p1.add(E8_DP4A_PAIR_BYTES);
+            p2 = p2.add(E8_DP4A_PAIR_BYTES);
+            p3 = p3.add(E8_DP4A_PAIR_BYTES);
+        }
+
+        _mm_storeu_ps(out_ptr.add(r), acc4);
+        r += 4;
+    }
+
+    while r < rows {
+        let row_slice = &bytes[r * row_bytes..(r + 1) * row_bytes];
+        *out_ptr.add(r) = dot_row_e8_prepared_avx2(row_slice, pairs_per_row, prep);
+        r += 1;
+    }
+}
+
 /// Evaluates `y = W * x` for an E8-DP4A packed row slice using a pre-quantized
-/// `PreparedClifford4Input` activation vector (zero activation re-quantization!).
+/// `PreparedClifford4Input` activation vector (zero activation re-quantization!),
+/// automatically dispatching to AVX2 `vpmaddubsw` when supported by the host CPU.
 #[inline]
 pub fn dot_row_e8_dp4a_prepared(row_bytes: &[u8], prep: &PreparedClifford4Input) -> f32 {
     let pairs = prep.padded_cols / E8_DP4A_PAIR_WEIGHTS;
@@ -428,10 +633,19 @@ pub fn dot_row_e8_dp4a_prepared(row_bytes: &[u8], prep: &PreparedClifford4Input)
     );
     let groups = pairs * 2;
     assert!(
-        prep.scales.len() >= groups && prep.q8_lo.len() >= groups && prep.q8_hi.len() >= groups,
+        prep.scales.len() >= groups
+            && prep.q8_lo.len() >= groups
+            && prep.q8_hi.len() >= groups
+            && prep.q8_sum_x8.len() >= groups,
         "PreparedClifford4Input buffer length too short for {} groups",
         groups
     );
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return unsafe { dot_row_e8_prepared_avx2(row_bytes, pairs, prep) };
+        }
+    }
     let mut sum = 0.0f32;
     for p in 0..pairs {
         let off = p * E8_DP4A_PAIR_BYTES;
@@ -450,16 +664,46 @@ pub fn dot_row_e8_dp4a_prepared(row_bytes: &[u8], prep: &PreparedClifford4Input)
     sum
 }
 
-/// Evaluates `out = W * x_prep` over a packed E8-DP4A matrix (`rows x padded_cols`).
+/// Evaluates `out = W * x_prep` over a packed E8-DP4A matrix (`rows x padded_cols`),
+/// using 4-row register-blocked AVX2 + FMA + F16C when supported by the host CPU.
 pub fn matvec_e8_dp4a_prepared(
     weights_bytes: &[u8],
     rows: usize,
     prep: &PreparedClifford4Input,
     out: &mut [f32],
 ) {
-    let row_bytes = (prep.padded_cols / E8_DP4A_PAIR_WEIGHTS) * E8_DP4A_PAIR_BYTES;
+    let pairs_per_row = prep.padded_cols / E8_DP4A_PAIR_WEIGHTS;
+    let row_bytes = pairs_per_row * E8_DP4A_PAIR_BYTES;
+    let groups = pairs_per_row * 2;
     assert!(weights_bytes.len() >= rows * row_bytes);
     assert!(out.len() >= rows);
+    assert!(
+        prep.scales.len() >= groups
+            && prep.q8_lo.len() >= groups
+            && prep.q8_hi.len() >= groups
+            && prep.q8_sum_x8.len() >= groups,
+        "PreparedClifford4Input buffer length too short for {} groups",
+        groups
+    );
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("f16c")
+        {
+            unsafe {
+                matvec_e8_prepared_avx2_fma_f16c(weights_bytes, rows, pairs_per_row, prep, out);
+            }
+            return;
+        }
+        if std::arch::is_x86_feature_detected!("avx2") {
+            for r in 0..rows {
+                let slice = &weights_bytes[r * row_bytes..(r + 1) * row_bytes];
+                out[r] = unsafe { dot_row_e8_prepared_avx2(slice, pairs_per_row, prep) };
+            }
+            return;
+        }
+    }
     for r in 0..rows {
         let slice = &weights_bytes[r * row_bytes..(r + 1) * row_bytes];
         out[r] = dot_row_e8_dp4a_prepared(slice, prep);
@@ -626,6 +870,76 @@ mod tests {
             let x1: &[f32; 128] = x[128..256].try_into().unwrap();
             let expected = pairs[r * 2].dot_128_q8(x0) + pairs[r * 2 + 1].dot_128_q8(x1);
             assert!((out_mv[r] - expected).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_e8_dp4a_avx2_matches_scalar_reference() {
+        let mut s: u64 = 0xE8A7_2026_1234_5678;
+        let mut next = || -> f32 {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 40) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
+        };
+        for &cols in &[128usize, 512, 2048] {
+            for &rows in &[1usize, 3, 4, 7, 13] {
+                let mut w = vec![0.0f32; rows * cols];
+                for v in &mut w {
+                    *v = next();
+                }
+                let mut x = vec![0.0f32; cols];
+                for (i, v) in x.iter_mut().enumerate() {
+                    *v = if cols >= 256 && (64..128).contains(&i) {
+                        0.0
+                    } else {
+                        next() * 3.0
+                    };
+                }
+                let mut packed = Vec::with_capacity((rows * cols / 128) * E8_DP4A_PAIR_BYTES);
+                for chunk in w.chunks_exact(128) {
+                    let arr: &[f32; 128] = chunk.try_into().unwrap();
+                    packed.extend_from_slice(&E8Dp4aPair128::pack_128_refined(arr).to_le_bytes());
+                }
+                let prep = PreparedClifford4Input::from_prerotated(&x);
+                let mut out_mv = vec![0.0f32; rows];
+                matvec_e8_dp4a_prepared(&packed, rows, &prep, &mut out_mv);
+                let row_b = (cols / 128) * E8_DP4A_PAIR_BYTES;
+                for r in 0..rows {
+                    let rb = &packed[r * row_b..(r + 1) * row_b];
+                    let mut ref_scalar = 0.0f32;
+                    for p in 0..(cols / 128) {
+                        let off = p * E8_DP4A_PAIR_BYTES;
+                        let blk = E8Dp4aPair128::from_le_bytes(
+                            rb[off..off + E8_DP4A_PAIR_BYTES].try_into().unwrap(),
+                        );
+                        let g0 = p * 2;
+                        let g1 = g0 + 1;
+                        let a0 = dot_e8_group64_prepared_scalar(
+                            &blk.g0_codes,
+                            &prep.q8_lo[g0],
+                            &prep.q8_hi[g0],
+                        );
+                        let a1 = dot_e8_group64_prepared_scalar(
+                            &blk.g1_codes,
+                            &prep.q8_lo[g1],
+                            &prep.q8_hi[g1],
+                        );
+                        ref_scalar += (a0 as f32) * (blk.scale0() * prep.scales[g0])
+                            + (a1 as f32) * (blk.scale1() * prep.scales[g1]);
+                    }
+                    let d_row = dot_row_e8_dp4a_prepared(rb, &prep);
+                    assert!(
+                        (d_row - ref_scalar).abs() < 1e-3,
+                        "AVX2 row mismatch cols={cols} r={r}: {d_row} vs {ref_scalar}"
+                    );
+                    assert!(
+                        (out_mv[r] - ref_scalar).abs() < 1e-3,
+                        "AVX2 matvec4 mismatch cols={cols} r={r}: {} vs {ref_scalar}",
+                        out_mv[r]
+                    );
+                }
+            }
         }
     }
 }
