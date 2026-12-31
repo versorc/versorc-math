@@ -9,7 +9,7 @@ from typing import Optional
 
 _SECTIONS = {
     "gpu": (
-        "Universal GPU & CPU-SIMD Dispatch (14 Slang AOT Kernels)",
+        "Universal GPU & CPU-SIMD Dispatch (15 Slang AOT Kernels)",
         [
             (
                 "UniversalComputeContext / GpuComputeContext",
@@ -122,6 +122,13 @@ _SECTIONS = {
                 "a/b: [N, 2] for op 0=Gaussian FR | 1=Cauchy FR, or [n_a, D]/[n_b, D] for op 2=pairwise L2",
                 "CUDA / Vulkan / CPU-SIMD",
                 "Batched cancellation-free Fisher-Rao distances or O(n_a * n_b * D) Euclidean distance matrix.",
+            ),
+            (
+                "dispatch_spectral_align_batch",
+                "ctx.dispatch_spectral_align_batch(a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags)",
+                "op_code: 0=walsh_deploy | 1=dct2_deploy | 2=procrustes_apply | 3=isometry_partials",
+                "CUDA / Vulkan / CPU-SIMD",
+                "On-demand Walsh-Hadamard / 2D DCT-II spectral deployment, Procrustes alignment apply, and workgroup isometry partials.",
             ),
         ],
     ),
@@ -287,9 +294,16 @@ _SECTIONS = {
             (
                 "latent_geometry",
                 "er = vm.latent_geometry.effective_rank_from_activations(x); cka = vm.latent_geometry.linear_cka_unbiased(x, y)",
-                "jacobi_symmetric_eigenpairs, randomized_svd_eigenvalues, fast_spectral_ranks, rate_distortion_profile, bures_wasserstein_distance_sq, intrinsic_dim_twonn, analyze_layer_attractors, gromov_delta_hyperbolicity",
+                "jacobi_symmetric_eigenpairs, randomized_svd_eigenvalues, fast_spectral_ranks, rate_distortion_profile, bures_wasserstein_distance_sq, intrinsic_dim_twonn, analyze_layer_attractors, gromov_delta_hyperbolicity, orthogonal_procrustes, pairwise_isometry_error_exact",
                 "CPU (f32/f64, pure Rust)",
-                "Scale-invariant spectral rank (Jacobi <=256 / RSVD >256), unbiased HSIC_1 CKA, PSD-checked Bures-Wasserstein, rate-distortion probes, TwoNN, and 6 layer attractor invariants.",
+                "Scale-invariant spectral rank (Jacobi <=256 / RSVD >256), unbiased HSIC_1 CKA, PSD-checked Bures-Wasserstein, rate-distortion probes, TwoNN, 6 layer attractor invariants, Jacobi-SVD Procrustes alignment, and VrcQuire64 exact isometry error.",
+            ),
+            (
+                "spectral_field",
+                "f = vm.spectral_field.WalshSpectralField64.from_dense_pair(a, b, top_k=16); g = vm.spectral_field.DctSpectralField2D.from_grid_pair(za, zb, 8, 8)",
+                "WalshSpectralField64, DctSpectralField2D, select_interp_mode, deploy_at(alpha), eval_point/eval_uv, interp_mode='linear'|'polar_geodesic'|'poincare_geodesic', gpu_pack_f32()",
+                "CPU (f64) + GPU f32 via dispatch_spectral_align_batch",
+                "Deployable truncated Walsh-Hadamard & 2D DCT-II/Chebyshev spectral compressors with honest byte accounting and linear/polar/Poincare geodesic interpolation.",
             ),
             (
                 "workflows",

@@ -26,6 +26,7 @@ pub mod rotor_basis;
 pub mod serde_interop;
 pub mod signature;
 pub mod sp2;
+pub mod spectral_field;
 pub mod sta;
 pub mod stat_manifold;
 pub mod versor;
@@ -56,6 +57,7 @@ pub use signature::{
     SignatureHamilton2D, SignatureMinkowski, SignaturePGA3D,
 };
 pub use sp2::*;
+pub use spectral_field::*;
 pub use sta::*;
 pub use stat_manifold::*;
 pub use versor::{
@@ -84,6 +86,7 @@ pub mod prelude {
     pub use crate::rotor_basis::*;
     pub use crate::signature::*;
     pub use crate::sp2::*;
+    pub use crate::spectral_field::*;
     pub use crate::sta::*;
     pub use crate::stat_manifold::*;
     pub use crate::versor::*;

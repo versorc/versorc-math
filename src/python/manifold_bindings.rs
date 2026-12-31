@@ -16,8 +16,15 @@ use crate::latent_geometry::{
     gromov_delta_hyperbolicity, intrinsic_dim_twonn_with_options, jacobi_symmetric_eigenpairs,
     jacobi_symmetric_eigenvalues, knn_persistence, knn_recall_at_k, layer_attractor_split,
     layer_drift_and_recurrence, linear_cka, linear_cka_unbiased,
-    local_contraction_rate_with_options, pairwise_euclidean_distances, randomized_svd_eigenvalues,
-    rate_distortion_profile, LatentGeometryError, TrajectoryConfig, EXACT_JACOBI_THRESHOLD,
+    local_contraction_rate_with_options, orthogonal_procrustes,
+    orthogonal_procrustes_from_cross_cov, pairwise_euclidean_distances,
+    pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp,
+    randomized_svd_eigenvalues, rate_distortion_profile, IsometryErrorReport,
+    LatentGeometryError, ProcrustesResult, TrajectoryConfig, EXACT_JACOBI_THRESHOLD,
+};
+use crate::spectral_field::{
+    select_interp_mode, DctSpectralField2D, SpectralFieldError, SpectralInterpMode,
+    WalshSpectralField64, DEFAULT_HYPERBOLICITY_GATE_THRESHOLD, SPECTRAL_FIELD_HEADER_BYTES,
 };
 use crate::manifold_grid::{
     betti0_curve_1d, pullback_metric_2d, ManifoldGrid2D, ManifoldGridError,
@@ -2239,7 +2246,502 @@ pub fn register_submodules(py: Python<'_>, parent: &Bound<'_, PyModule>) -> PyRe
     lg.add_function(wrap_pyfunction!(py_knn_persistence, &lg)?)?;
     lg.add_function(wrap_pyfunction!(py_intrinsic_dim_twonn, &lg)?)?;
     lg.add_function(wrap_pyfunction!(py_analyze_layer_attractors, &lg)?)?;
+    lg.add_function(wrap_pyfunction!(py_orthogonal_procrustes, &lg)?)?;
+    lg.add_function(wrap_pyfunction!(
+        py_orthogonal_procrustes_from_cross_cov,
+        &lg
+    )?)?;
+    lg.add_function(wrap_pyfunction!(py_pairwise_isometry_error_exact, &lg)?)?;
+    lg.add_function(wrap_pyfunction!(
+        py_pairwise_isometry_error_with_base_exp,
+        &lg
+    )?)?;
     parent.add_submodule(&lg)?;
 
+    // spectral_field submodule
+    let sf = PyModule::new(py, "spectral_field")?;
+    sf.add("SPECTRAL_FIELD_HEADER_BYTES", SPECTRAL_FIELD_HEADER_BYTES)?;
+    sf.add(
+        "DEFAULT_HYPERBOLICITY_GATE_THRESHOLD",
+        DEFAULT_HYPERBOLICITY_GATE_THRESHOLD,
+    )?;
+    sf.add_function(wrap_pyfunction!(py_select_interp_mode, &sf)?)?;
+    sf.add_class::<PyWalshSpectralField64>()?;
+    sf.add_class::<PyDctSpectralField2D>()?;
+    parent.add_submodule(&sf)?;
+
     Ok(())
+}
+
+// ============================================================================
+// PROCRUSTES, EXACT ISOMETRY ERROR & SPECTRAL FIELD BINDINGS
+// ============================================================================
+
+fn map_spectral_err(e: SpectralFieldError) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+#[pyfunction(name = "select_interp_mode")]
+#[pyo3(signature = (delta_rel, threshold = DEFAULT_HYPERBOLICITY_GATE_THRESHOLD))]
+fn py_select_interp_mode(delta_rel: f64, threshold: f64) -> PyResult<&'static str> {
+    match select_interp_mode(delta_rel, threshold).map_err(map_spectral_err)? {
+        SpectralInterpMode::PoincareGeodesic => Ok("poincare_geodesic"),
+        SpectralInterpMode::PolarGeodesic => Ok("polar_geodesic"),
+        SpectralInterpMode::Linear => Ok("linear"),
+    }
+}
+
+fn procrustes_to_dict(py: Python<'_>, res: ProcrustesResult) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item(
+        "matrix",
+        VersorBufferF64::from_vec_2d(res.matrix, res.rows, res.cols)?,
+    )?;
+    out.set_item("rows", res.rows)?;
+    out.set_item("cols", res.cols)?;
+    out.set_item(
+        "singular_values",
+        VersorBufferF64::from_vec_1d(res.singular_values),
+    )?;
+    out.set_item("trace_sigma", res.trace_sigma)?;
+    out.set_item("residual_fro", res.residual_fro)?;
+    out.set_item("orthogonality_error_fro", res.orthogonality_error_fro)?;
+    out.set_item("determinant", res.determinant)?;
+    out.set_item("proper_rotation_flipped", res.proper_rotation_flipped)?;
+    out.set_item("sweeps", res.sweeps)?;
+    out.set_item("converged", res.converged)?;
+    Ok(out.unbind())
+}
+
+#[pyfunction(name = "orthogonal_procrustes")]
+#[pyo3(signature = (a, b, proper_rotation = false, tol = 1e-12, max_sweeps = 64))]
+fn py_orthogonal_procrustes(
+    py: Python<'_>,
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    proper_rotation: bool,
+    tol: f64,
+    max_sweeps: usize,
+) -> PyResult<Py<PyDict>> {
+    let res = with_f64_slice_2d(py, a, |aslice, na, da| {
+        with_f64_slice_2d(py, b, |bslice, nb, db| {
+            if na != nb {
+                return Err(PyValueError::new_err(format!(
+                    "Sample count mismatch (a={na}, b={nb})"
+                )));
+            }
+            orthogonal_procrustes(aslice, bslice, na, da, db, proper_rotation, tol, max_sweeps)
+                .map_err(map_latent_err)
+        })
+    })?;
+    procrustes_to_dict(py, res)
+}
+
+#[pyfunction(name = "orthogonal_procrustes_from_cross_cov")]
+#[pyo3(signature = (cross_cov, proper_rotation = false, tol = 1e-12, max_sweeps = 64))]
+fn py_orthogonal_procrustes_from_cross_cov(
+    py: Python<'_>,
+    cross_cov: &Bound<'_, PyAny>,
+    proper_rotation: bool,
+    tol: f64,
+    max_sweeps: usize,
+) -> PyResult<Py<PyDict>> {
+    let res = with_f64_slice_2d(py, cross_cov, |mslice, da, db| {
+        orthogonal_procrustes_from_cross_cov(mslice, da, db, proper_rotation, tol, max_sweeps)
+            .map_err(map_latent_err)
+    })?;
+    procrustes_to_dict(py, res)
+}
+
+fn isometry_report_to_dict(py: Python<'_>, rep: IsometryErrorReport) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("error", rep.error)?;
+    out.set_item("diff_fro", rep.diff_fro)?;
+    out.set_item("ref_fro", rep.ref_fro)?;
+    out.set_item("diff_meta", rep.diff_meta)?;
+    out.set_item("ref_meta", rep.ref_meta)?;
+    out.set_item("diff_base_exp", rep.diff_base_exp)?;
+    out.set_item("ref_base_exp", rep.ref_base_exp)?;
+    out.set_item("count", rep.count)?;
+    out.set_item("has_quire_issue", rep.has_quire_issue)?;
+    Ok(out.unbind())
+}
+
+fn handle_isometry_quire_policy(
+    py: Python<'_>,
+    rep: IsometryErrorReport,
+    on_quire_issue: &str,
+) -> PyResult<Py<PyDict>> {
+    match on_quire_issue {
+        "raise" => {
+            if rep.has_quire_issue {
+                return Err(QuirePrecisionError::new_err(format!(
+                    "VrcQuire64 reported precision/saturation flags (diff_meta={}, ref_meta={})",
+                    rep.diff_meta, rep.ref_meta
+                )));
+            }
+            isometry_report_to_dict(py, rep)
+        }
+        "report" => isometry_report_to_dict(py, rep),
+        _ => Err(PyValueError::new_err(
+            "on_quire_issue must be 'raise' or 'report'",
+        )),
+    }
+}
+
+#[pyfunction(name = "pairwise_isometry_error_exact")]
+#[pyo3(signature = (d_orig, d_desp, on_quire_issue = "raise"))]
+fn py_pairwise_isometry_error_exact(
+    py: Python<'_>,
+    d_orig: &Bound<'_, PyAny>,
+    d_desp: &Bound<'_, PyAny>,
+    on_quire_issue: &str,
+) -> PyResult<Py<PyDict>> {
+    let rep = with_f64_slice_1d(py, d_orig, |os| {
+        with_f64_slice_1d(py, d_desp, |ds| {
+            pairwise_isometry_error_exact(os, ds).map_err(map_latent_err)
+        })
+    })?;
+    handle_isometry_quire_policy(py, rep, on_quire_issue)
+}
+
+#[pyfunction(name = "pairwise_isometry_error_with_base_exp")]
+#[pyo3(signature = (d_orig, d_desp, base_exp = -128, on_quire_issue = "raise"))]
+fn py_pairwise_isometry_error_with_base_exp(
+    py: Python<'_>,
+    d_orig: &Bound<'_, PyAny>,
+    d_desp: &Bound<'_, PyAny>,
+    base_exp: i16,
+    on_quire_issue: &str,
+) -> PyResult<Py<PyDict>> {
+    let rep = with_f64_slice_1d(py, d_orig, |os| {
+        with_f64_slice_1d(py, d_desp, |ds| {
+            pairwise_isometry_error_with_base_exp(os, ds, base_exp).map_err(map_latent_err)
+        })
+    })?;
+    handle_isometry_quire_policy(py, rep, on_quire_issue)
+}
+
+#[pyclass(name = "WalshSpectralField64")]
+#[derive(Clone)]
+pub struct PyWalshSpectralField64 {
+    inner: WalshSpectralField64,
+}
+
+#[pymethods]
+impl PyWalshSpectralField64 {
+    #[getter]
+    fn rows(&self) -> usize {
+        self.inner.rows
+    }
+
+    #[getter]
+    fn dim(&self) -> usize {
+        self.inner.dim
+    }
+
+    #[getter]
+    fn block_size(&self) -> usize {
+        self.inner.block_size
+    }
+
+    #[getter]
+    fn top_k(&self) -> usize {
+        self.inner.top_k
+    }
+
+    #[getter]
+    fn use_scrambler(&self) -> bool {
+        self.inner.use_scrambler
+    }
+
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.seed
+    }
+
+    #[getter]
+    fn interp_mode(&self) -> u32 {
+        self.inner.interp_mode.to_u32()
+    }
+
+    #[getter]
+    fn indices(&self) -> Vec<u32> {
+        self.inner.indices.clone()
+    }
+
+    #[getter]
+    fn coeffs_a(&self) -> PyResult<VersorBufferF64> {
+        VersorBufferF64::from_vec_2d(
+            self.inner.coeffs_a.clone(),
+            self.inner.rows,
+            self.inner.top_k,
+        )
+    }
+
+    #[getter]
+    fn coeffs_b(&self) -> PyResult<VersorBufferF64> {
+        VersorBufferF64::from_vec_2d(
+            self.inner.coeffs_b.clone(),
+            self.inner.rows,
+            self.inner.top_k,
+        )
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (a, top_k, use_scrambler = false, seed = 0x5645_5253_4F52_4331))]
+    fn from_dense(
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        top_k: usize,
+        use_scrambler: bool,
+        seed: u64,
+    ) -> PyResult<Self> {
+        let inner = with_f64_slice_2d(py, a, |slice, rows, dim| {
+            WalshSpectralField64::from_dense(slice, rows, dim, top_k, use_scrambler, seed)
+                .map_err(map_spectral_err)
+        })?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (a, b, top_k, use_scrambler = false, seed = 0x5645_5253_4F52_4331, interp_mode = "linear"))]
+    #[allow(clippy::too_many_arguments)]
+    fn from_dense_pair(
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        top_k: usize,
+        use_scrambler: bool,
+        seed: u64,
+        interp_mode: &str,
+    ) -> PyResult<Self> {
+        let mode = SpectralInterpMode::parse(interp_mode).map_err(map_spectral_err)?;
+        let inner = with_f64_slice_2d(py, a, |aslice, ra, da| {
+            with_f64_slice_2d(py, b, |bslice, rb, db| {
+                if ra != rb || da != db {
+                    return Err(PyValueError::new_err(format!(
+                        "Shape mismatch (a=({ra},{da}), b=({rb},{db}))"
+                    )));
+                }
+                WalshSpectralField64::from_dense_pair(
+                    aslice,
+                    bslice,
+                    ra,
+                    da,
+                    top_k,
+                    use_scrambler,
+                    seed,
+                    mode,
+                )
+                .map_err(map_spectral_err)
+            })
+        })?;
+        Ok(Self { inner })
+    }
+
+    fn deploy_coeffs(&self, alpha: f64) -> PyResult<VersorBufferF64> {
+        let c = self.inner.deploy_coeffs(alpha).map_err(map_spectral_err)?;
+        VersorBufferF64::from_vec_2d(c, self.inner.rows, self.inner.top_k)
+    }
+
+    fn deploy_at(&self, alpha: f64) -> PyResult<VersorBufferF64> {
+        let data = self.inner.deploy_at(alpha).map_err(map_spectral_err)?;
+        VersorBufferF64::from_vec_2d(data, self.inner.rows, self.inner.dim)
+    }
+
+    fn eval_point(&self, row: usize, col: usize, alpha: f64) -> PyResult<f64> {
+        self.inner
+            .eval_point(row, col, alpha)
+            .map_err(map_spectral_err)
+    }
+
+    fn original_bytes_f64(&self) -> usize {
+        self.inner.original_bytes_f64()
+    }
+
+    fn single_model_bytes(&self) -> usize {
+        self.inner.single_model_bytes()
+    }
+
+    fn pair_bytes(&self) -> usize {
+        self.inner.pair_bytes()
+    }
+
+    fn pair_bytes_f32(&self) -> usize {
+        self.inner.pair_bytes_f32()
+    }
+
+    fn compression_ratio_single(&self) -> f64 {
+        self.inner.compression_ratio_single()
+    }
+
+    fn compression_ratio_pair(&self) -> f64 {
+        self.inner.compression_ratio_pair()
+    }
+
+    /// Returns `(a_buf_f32, b_buf_f32, flags)` ready for `GpuComputeContext.dispatch_spectral_align_batch(..., op_code=0)`.
+    fn gpu_pack_f32(&self) -> (Vec<f32>, Vec<f32>, u32) {
+        let mut a_buf = Vec::with_capacity(self.inner.top_k + self.inner.coeffs_a.len());
+        for &idx in &self.inner.indices {
+            a_buf.push(idx as f32);
+        }
+        for &v in &self.inner.coeffs_a {
+            a_buf.push(v as f32);
+        }
+        let mut b_buf = Vec::with_capacity(
+            self.inner.coeffs_b.len()
+                + self.inner.signs().map_or(0, |s| s.len()),
+        );
+        for &v in &self.inner.coeffs_b {
+            b_buf.push(v as f32);
+        }
+        let flags = if let Some(s) = self.inner.signs() {
+            for &v in s {
+                b_buf.push(v as f32);
+            }
+            1u32
+        } else {
+            0u32
+        };
+        (a_buf, b_buf, flags)
+    }
+}
+
+#[pyclass(name = "DctSpectralField2D")]
+#[derive(Clone)]
+pub struct PyDctSpectralField2D {
+    inner: DctSpectralField2D,
+}
+
+#[pymethods]
+impl PyDctSpectralField2D {
+    #[getter]
+    fn rows(&self) -> usize {
+        self.inner.rows
+    }
+
+    #[getter]
+    fn cols(&self) -> usize {
+        self.inner.cols
+    }
+
+    #[getter]
+    fn modes_r(&self) -> usize {
+        self.inner.modes_r
+    }
+
+    #[getter]
+    fn modes_c(&self) -> usize {
+        self.inner.modes_c
+    }
+
+    #[getter]
+    fn interp_mode(&self) -> u32 {
+        self.inner.interp_mode.to_u32()
+    }
+
+    #[getter]
+    fn coeffs_a(&self) -> PyResult<VersorBufferF64> {
+        VersorBufferF64::from_vec_2d(
+            self.inner.coeffs_a.clone(),
+            self.inner.modes_r,
+            self.inner.modes_c,
+        )
+    }
+
+    #[getter]
+    fn coeffs_b(&self) -> PyResult<VersorBufferF64> {
+        VersorBufferF64::from_vec_2d(
+            self.inner.coeffs_b.clone(),
+            self.inner.modes_r,
+            self.inner.modes_c,
+        )
+    }
+
+    #[staticmethod]
+    fn from_grid(
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        modes_r: usize,
+        modes_c: usize,
+    ) -> PyResult<Self> {
+        let inner = with_f64_slice_2d(py, a, |slice, rows, cols| {
+            DctSpectralField2D::from_grid(slice, rows, cols, modes_r, modes_c)
+                .map_err(map_spectral_err)
+        })?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (a, b, modes_r, modes_c, interp_mode = "linear"))]
+    fn from_grid_pair(
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        modes_r: usize,
+        modes_c: usize,
+        interp_mode: &str,
+    ) -> PyResult<Self> {
+        let mode = SpectralInterpMode::parse(interp_mode).map_err(map_spectral_err)?;
+        let inner = with_f64_slice_2d(py, a, |aslice, ra, ca| {
+            with_f64_slice_2d(py, b, |bslice, rb, cb| {
+                if ra != rb || ca != cb {
+                    return Err(PyValueError::new_err(format!(
+                        "Grid shape mismatch (a=({ra},{ca}), b=({rb},{cb}))"
+                    )));
+                }
+                DctSpectralField2D::from_grid_pair(aslice, bslice, ra, ca, modes_r, modes_c, mode)
+                    .map_err(map_spectral_err)
+            })
+        })?;
+        Ok(Self { inner })
+    }
+
+    fn deploy_coeffs(&self, alpha: f64) -> PyResult<VersorBufferF64> {
+        let c = self.inner.deploy_coeffs(alpha).map_err(map_spectral_err)?;
+        VersorBufferF64::from_vec_2d(c, self.inner.modes_r, self.inner.modes_c)
+    }
+
+    fn deploy_at(&self, alpha: f64) -> PyResult<VersorBufferF64> {
+        let data = self.inner.deploy_at(alpha).map_err(map_spectral_err)?;
+        VersorBufferF64::from_vec_2d(data, self.inner.rows, self.inner.cols)
+    }
+
+    fn eval_uv(&self, r_coord: f64, c_coord: f64, alpha: f64) -> PyResult<f64> {
+        self.inner
+            .eval_uv(r_coord, c_coord, alpha)
+            .map_err(map_spectral_err)
+    }
+
+    fn original_bytes_f64(&self) -> usize {
+        self.inner.original_bytes_f64()
+    }
+
+    fn single_model_bytes(&self) -> usize {
+        self.inner.single_model_bytes()
+    }
+
+    fn pair_bytes(&self) -> usize {
+        self.inner.pair_bytes()
+    }
+
+    fn pair_bytes_f32(&self) -> usize {
+        self.inner.pair_bytes_f32()
+    }
+
+    fn compression_ratio_single(&self) -> f64 {
+        self.inner.compression_ratio_single()
+    }
+
+    fn compression_ratio_pair(&self) -> f64 {
+        self.inner.compression_ratio_pair()
+    }
+
+    /// Returns `(coeffs_a_f32, coeffs_b_f32)` ready for `GpuComputeContext.dispatch_spectral_align_batch(..., op_code=1)`.
+    fn gpu_pack_f32(&self) -> (Vec<f32>, Vec<f32>) {
+        let a_buf: Vec<f32> = self.inner.coeffs_a.iter().map(|&v| v as f32).collect();
+        let b_buf: Vec<f32> = self.inner.coeffs_b.iter().map(|&v| v as f32).collect();
+        (a_buf, b_buf)
+    }
 }

@@ -33,6 +33,10 @@ layer_drift_and_recurrence = _mod.layer_drift_and_recurrence
 knn_persistence = _mod.knn_persistence
 intrinsic_dim_twonn = _mod.intrinsic_dim_twonn
 analyze_layer_attractors = _mod.analyze_layer_attractors
+orthogonal_procrustes = _mod.orthogonal_procrustes
+orthogonal_procrustes_from_cross_cov = _mod.orthogonal_procrustes_from_cross_cov
+pairwise_isometry_error_exact = _mod.pairwise_isometry_error_exact
+pairwise_isometry_error_with_base_exp = _mod.pairwise_isometry_error_with_base_exp
 
 __all__ = [
     "EXACT_JACOBI_THRESHOLD",
@@ -62,4 +66,8 @@ __all__ = [
     "knn_persistence",
     "intrinsic_dim_twonn",
     "analyze_layer_attractors",
+    "orthogonal_procrustes",
+    "orthogonal_procrustes_from_cross_cov",
+    "pairwise_isometry_error_exact",
+    "pairwise_isometry_error_with_base_exp",
 ]

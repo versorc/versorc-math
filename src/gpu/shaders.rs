@@ -21,6 +21,8 @@ pub const STA_BATCH_SPV: &[u8] = include_bytes!("../../shaders/sta_batch.spv");
 pub const QUANT_LATTICE_BATCH_SPV: &[u8] = include_bytes!("../../shaders/quant_lattice_batch.spv");
 pub const MANIFOLD_GRID_BATCH_SPV: &[u8] = include_bytes!("../../shaders/manifold_grid_batch.spv");
 pub const STAT_LATENT_BATCH_SPV: &[u8] = include_bytes!("../../shaders/stat_latent_batch.spv");
+pub const SPECTRAL_ALIGN_BATCH_SPV: &[u8] =
+    include_bytes!("../../shaders/spectral_align_batch.spv");
 
 pub const SLANG_CUDA_PRELUDE_CUH: &str = include_str!("../../shaders/ptx/slang_cuda_prelude.cuh");
 
@@ -39,6 +41,8 @@ pub const STA_BATCH_PTX: &str = include_str!("../../shaders/ptx/sta_batch.ptx");
 pub const QUANT_LATTICE_BATCH_PTX: &str = include_str!("../../shaders/ptx/quant_lattice_batch.ptx");
 pub const MANIFOLD_GRID_BATCH_PTX: &str = include_str!("../../shaders/ptx/manifold_grid_batch.ptx");
 pub const STAT_LATENT_BATCH_PTX: &str = include_str!("../../shaders/ptx/stat_latent_batch.ptx");
+pub const SPECTRAL_ALIGN_BATCH_PTX: &str =
+    include_str!("../../shaders/ptx/spectral_align_batch.ptx");
 
 pub const ROPE_CUDA_CU: &str = include_str!("../../shaders/ptx/rope.kernel.cu");
 pub const SILU_MUL_CUDA_CU: &str = include_str!("../../shaders/ptx/silu_mul.kernel.cu");
@@ -58,6 +62,8 @@ pub const MANIFOLD_GRID_BATCH_CUDA_CU: &str =
     include_str!("../../shaders/ptx/manifold_grid_batch.kernel.cu");
 pub const STAT_LATENT_BATCH_CUDA_CU: &str =
     include_str!("../../shaders/ptx/stat_latent_batch.kernel.cu");
+pub const SPECTRAL_ALIGN_BATCH_CUDA_CU: &str =
+    include_str!("../../shaders/ptx/spectral_align_batch.kernel.cu");
 
 /// Push constant payload for Planar Spinor Bank (RoPE) compute shader.
 #[repr(C)]
@@ -462,6 +468,47 @@ impl StatLatentBatchPushConstants {
     }
 }
 
+/// Push constant payload for deployable spectral fields, Procrustes apply, and
+/// isometry-error partial reduction kernels (`0..=3`, 32 bytes exact).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct SpectralAlignBatchPushConstants {
+    pub n_a: u32,
+    pub n_b: u32,
+    pub param0: u32,
+    pub param1: u32,
+    pub alpha: f32,
+    pub op_code: u32,
+    pub interp_mode: u32,
+    pub flags: u32,
+}
+
+impl SpectralAlignBatchPushConstants {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        n_a: u32,
+        n_b: u32,
+        param0: u32,
+        param1: u32,
+        alpha: f32,
+        op_code: u32,
+        interp_mode: u32,
+        flags: u32,
+    ) -> Self {
+        Self {
+            n_a,
+            n_b,
+            param0,
+            param1,
+            alpha,
+            op_code,
+            interp_mode,
+            flags,
+        }
+    }
+}
+
 #[cfg(feature = "cuda")]
 mod cuda_device_repr_impls {
     use super::*;
@@ -490,5 +537,6 @@ mod cuda_device_repr_impls {
         QuantLatticeBatchPushConstants,
         ManifoldGridBatchPushConstants,
         StatLatentBatchPushConstants,
+        SpectralAlignBatchPushConstants,
     );
 }
