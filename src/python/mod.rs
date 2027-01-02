@@ -314,7 +314,7 @@ fn collect_stepped_range(
 // ============================================================================
 
 /// Read-only 1D or 2D `float32` buffer exposing PEP 3118 (`memoryview`) and `__array_interface__`.
-#[pyclass(name = "VersorBufferF32")]
+#[pyclass(from_py_object, name = "VersorBufferF32")]
 #[derive(Clone)]
 pub struct VersorBufferF32 {
     data: Vec<f32>,
@@ -481,7 +481,7 @@ impl VersorBufferF32 {
 }
 
 /// Read-only 1D or 2D `int32` buffer exposing PEP 3118 (`memoryview`) and `__array_interface__`.
-#[pyclass(name = "VersorBufferI32")]
+#[pyclass(from_py_object, name = "VersorBufferI32")]
 #[derive(Clone)]
 pub struct VersorBufferI32 {
     data: Vec<i32>,
@@ -654,7 +654,7 @@ fn format_cl2(c: &[f32; 4]) -> String {
 // PYO3 WRAPPER: Cl3 (3D EUCLIDEAN GEOMETRIC ALGEBRA)
 // ============================================================================
 
-#[pyclass(name = "Cl3")]
+#[pyclass(from_py_object, name = "Cl3")]
 #[derive(Clone, Copy)]
 pub struct PyCl3 {
     pub inner: Cl3,
@@ -1049,7 +1049,7 @@ impl PyCl3 {
 // PYO3 WRAPPER: Cl2 (2D PLANAR GEOMETRIC ALGEBRA)
 // ============================================================================
 
-#[pyclass(name = "Cl2")]
+#[pyclass(from_py_object, name = "Cl2")]
 #[derive(Clone, Copy)]
 pub struct PyCl2 {
     pub inner: Cl2,
@@ -1316,7 +1316,7 @@ impl PyCl2 {
 // PYO3 WRAPPER: 3D PROJECTIVE GEOMETRIC ALGEBRA (PGA)
 // ============================================================================
 
-#[pyclass(name = "PgaMotor")]
+#[pyclass(from_py_object, name = "PgaMotor")]
 #[derive(Clone)]
 pub struct PyPgaMotor {
     pub inner: Box<PgaMotor>,
@@ -1470,7 +1470,7 @@ impl PyPgaMotor {
 // PYO3 WRAPPER: 3D CONFORMAL GEOMETRIC ALGEBRA (CGA)
 // ============================================================================
 
-#[pyclass(name = "CgaPoint")]
+#[pyclass(from_py_object, name = "CgaPoint")]
 #[derive(Clone)]
 pub struct PyCgaPoint {
     pub inner: Box<CgaPoint>,
@@ -1516,7 +1516,7 @@ impl PyCgaPoint {
     }
 }
 
-#[pyclass(name = "CgaSphere")]
+#[pyclass(from_py_object, name = "CgaSphere")]
 #[derive(Clone)]
 pub struct PyCgaSphere {
     pub inner: Box<CgaSphere>,
@@ -1586,7 +1586,7 @@ impl PyCgaSphere {
     }
 }
 
-#[pyclass(name = "CgaCircle")]
+#[pyclass(from_py_object, name = "CgaCircle")]
 #[derive(Clone)]
 pub struct PyCgaCircle {
     pub inner: Box<CgaCircle>,
@@ -1669,7 +1669,7 @@ fn validate_dilation_factor(dilation_factor: f32) -> PyResult<()> {
     Ok(())
 }
 
-#[pyclass(name = "CgaConformalMotor")]
+#[pyclass(from_py_object, name = "CgaConformalMotor")]
 #[derive(Clone, Copy)]
 pub struct PyCgaConformalMotor {
     pub inner: CgaConformalMotor,
@@ -1753,7 +1753,7 @@ impl PyCgaConformalMotor {
 // PYO3 WRAPPER: 4D SPACETIME ALGEBRA (STA) & LOUNESTO SPINORS
 // ============================================================================
 
-#[pyclass(name = "StaVector")]
+#[pyclass(from_py_object, name = "StaVector")]
 #[derive(Clone, Copy)]
 pub struct PyStaVector {
     pub inner: StaVector,
@@ -1819,7 +1819,7 @@ impl PyStaVector {
     }
 }
 
-#[pyclass(name = "StaSpinor")]
+#[pyclass(from_py_object, name = "StaSpinor")]
 #[derive(Clone)]
 pub struct PyStaSpinor {
     pub inner: Box<StaSpinor>,
@@ -2081,7 +2081,7 @@ pub fn fwht(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<VersorBufferF32> {
 }
 
 /// Python wrapper for Conformal Hyperbolic Poincaré Ball Point (B^d).
-#[pyclass(name = "PoincarePoint")]
+#[pyclass(from_py_object, name = "PoincarePoint")]
 #[derive(Clone)]
 pub struct PyPoincarePoint {
     pub inner: PoincarePoint,
@@ -2222,7 +2222,7 @@ impl PyPoincarePoint {
 // ============================================================================
 
 /// Python wrapper for 3D PGA point (tri-vector).
-#[pyclass(name = "PgaPoint")]
+#[pyclass(from_py_object, name = "PgaPoint")]
 #[derive(Clone, Copy)]
 pub struct PyPgaPoint {
     pub inner: PgaPoint,
@@ -2318,7 +2318,7 @@ impl PyPgaPoint {
 }
 
 /// Python wrapper for 3D PGA plane (1-vector: `a*e1 + b*e2 + c*e3 + d*e0`).
-#[pyclass(name = "PgaPlane")]
+#[pyclass(from_py_object, name = "PgaPlane")]
 #[derive(Clone, Copy)]
 pub struct PyPgaPlane {
     pub inner: PgaPlane,
@@ -2377,7 +2377,7 @@ impl PyPgaPlane {
 }
 
 /// Python wrapper for 3D PGA line (bi-vector / Plücker coordinates).
-#[pyclass(name = "PgaLine")]
+#[pyclass(from_py_object, name = "PgaLine")]
 #[derive(Clone)]
 pub struct PyPgaLine {
     pub inner: Box<PgaLine>,
@@ -2425,7 +2425,7 @@ impl PyPgaLine {
 // ============================================================================
 
 /// Python wrapper for Hamilton Quaternions (H).
-#[pyclass(name = "Quaternion")]
+#[pyclass(from_py_object, name = "Quaternion")]
 #[derive(Clone, Copy)]
 pub struct PyQuaternion {
     pub inner: Quaternion,
@@ -2494,7 +2494,7 @@ impl PyQuaternion {
 }
 
 /// Python wrapper for Dual Quaternions (`H (x) D ~= Cl+(3, 0, 1)`).
-#[pyclass(name = "DualQuaternion")]
+#[pyclass(from_py_object, name = "DualQuaternion")]
 #[derive(Clone)]
 pub struct PyDualQuaternion {
     pub inner: Box<DualQuaternion>,
@@ -2561,7 +2561,7 @@ impl PyDualQuaternion {
 }
 
 /// Python wrapper for double-precision conformal hyperbolic Poincaré Ball Point (B^d).
-#[pyclass(name = "PoincarePoint64")]
+#[pyclass(from_py_object, name = "PoincarePoint64")]
 #[derive(Clone)]
 pub struct PyPoincarePoint64 {
     pub inner: PoincarePoint64,
@@ -2739,7 +2739,7 @@ impl PyPoincarePoint64 {
 // ============================================================================
 
 /// Python wrapper for continuous Cayley-Klein space parametrized by `tau`.
-#[pyclass(name = "CayleyKleinSpace")]
+#[pyclass(from_py_object, name = "CayleyKleinSpace")]
 #[derive(Clone, Copy)]
 pub struct PyCayleyKleinSpace {
     pub inner: CayleyKleinSpace,
@@ -5678,7 +5678,7 @@ fn extract_f64_2d(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f64>,
 }
 
 /// 64-byte cache-line aligned SoA Clifford block (`scales: [i16; 8]`, Q2.30 magnitudes).
-#[pyclass(name = "VrcLine64")]
+#[pyclass(from_py_object, name = "VrcLine64")]
 #[derive(Clone)]
 pub struct PyVrcLine64 {
     inner: VrcLine64,
@@ -5761,7 +5761,7 @@ impl PyVrcLine64 {
 }
 
 /// 64-byte 448-bit exact two's-complement super-accumulator (Kulisch / Mini-Quire).
-#[pyclass(name = "VrcQuire64")]
+#[pyclass(from_py_object, name = "VrcQuire64")]
 #[derive(Clone)]
 pub struct PyVrcQuire64 {
     inner: VrcQuire64,
@@ -5852,7 +5852,7 @@ impl PyVrcQuire64 {
 }
 
 /// Branchless, trigonometry-free `Cl(3, 0)` rotor aligning local `e3` to an internuclear vector.
-#[pyclass(name = "Cl3Rotor")]
+#[pyclass(from_py_object, name = "Cl3Rotor")]
 #[derive(Clone)]
 pub struct PyCl3Rotor {
     inner: Cl3Rotor,

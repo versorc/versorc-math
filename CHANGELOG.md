@@ -22,6 +22,9 @@ Prepared locally on `main` (pending `git push`, tag `v0.2.6`, `crates.io`, and P
 - **CI hygiene, formatting, and clippy fixes:** Formatted 8 Rust source/test files with `rustfmt`; resolved `clippy::needless_range_loop` and `clippy::type_complexity` in `src/latent_geometry.rs::thin_svd_jacobi_tall` (introducing `type JacobiThinSvdResult`).
 - **Documentation & metadata consolidation:** Bumped package metadata to `0.2.6` (`Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `CITATION.cff`, `.zenodo.json`, `python/versorc_math/__init__.py`), aligned Slang AOT counts (`14 -> 15`) across manifests and READMEs, repaired the broken Markdown table in `README_CRATES.md`, documented the explicit CPU-only vs. GPU (`Slang AOT`) coverage matrix (including that `spectral_align_batch.slang` supports `linear`/`polar` interpolation on GPU, not `poincare_geodesic`), updated `explanations/{README,04,07,11}.md`, and added this `CHANGELOG.md`.
 
+### Security
+- **Upgraded `pyo3` (`0.26.0 -> 0.29.3`):** Resolves Dependabot advisories `GHSA-36hh-v3qg-5jq4` (high) and `GHSA-chgr-c6px-7xpp` (medium) — neither vulnerable API (`PyList`/`PyTuple` `nth`/`nth_back`, `PyCFunction::new_closure`) was called in `src/python/` — and adds explicit `from_py_object` on the 32 `Clone` `#[pyclass]` structs for clean `pyo3 0.29` compilation (`indoc`, `memoffset`, and `unindent` dropped transitively from `Cargo.lock`).
+
 ### Known Scope Notes
 - `docs/reports/versorc_math_canonical_report.html` and `examples/plots/v0_2_5/fig1..fig7` remain the archived `v0.2.5` (14-kernel) visual benchmark snapshot. Kernel #15 (`spectral_align_batch`) is parity-tested across CPU/Vulkan/CUDA (`test_spectral_align_canonical`), without an updated HTML benchmark figure in `v0.2.6`.
 
