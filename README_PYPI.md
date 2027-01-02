@@ -35,7 +35,17 @@
 | **Scale-invariant regime-shift detection** | `versorc-math series`, `stat_manifold` | Exact `VrcQuire64` moments (`on_quire_issue`), Fisher-Rao velocities, turning angles, disjoint changepoints, Karcher convergence report |
 | **2D field curvature & 0D topology** | `versorc-math fields`, `manifold_grid`, `CauchyManifoldPoint64` | Equal-coverage masks, PCA whitening gate, `K`/`H`, `pullback_metric_2d` + `cond(g)`, Elder-rule 0D persistence, basins, optional GPU batch |
 
-## `v0.2.5` GPU Speed, Precision & Visual Report
+## What's New in `v0.2.6`
+
+Merged on `main` (PR #16, pending tag `v0.2.6` for PyPI publication; full iteration history in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md)). The figures and HTML report below remain the archived `v0.2.5` (14-kernel) snapshot.
+
+- **Cross-architecture alignment (`latent_geometry.orthogonal_procrustes` & `affine_ridge_align`):** Align rotated, permuted, or mismatched-width (`dim_a != dim_b`) activations without tokens. `orthogonal_procrustes` solves rigid `O(d)` / `SO(d)` / rectangular alignment via Jacobi SVD (`< 1e-10` vs `scipy.linalg.orthogonal_procrustes`). When rigid rotation leaves non-isometric gaps, `affine_ridge_align` fits a centered `f64` Cholesky affine map `(W, b)` guarded by regularized **Mahalanobis^2 OOD coverage** (`max_mahalanobis_ratio=3.0`) and conditioning — falling back automatically to `orthogonal_procrustes` (`fallback_reason="ood_coverage_exceeded"` or `"ill_conditioned"`). *(CPU solvers; matrix application also runs on GPU via `procrustes_apply`.)*
+- **Deployable spectral fields & curvature gate (`spectral_field`):** Compress paired matrices (`WalshSpectralField64`) or 2D grids (`DctSpectralField2D`) into truncated spectral coefficients deployed on demand at `alpha in [0, 1]`. `select_interp_mode(delta_rel, threshold=0.25)` routes tree-like spaces (`delta_rel < 0.25`) to `poincare_geodesic` (**CPU-only**) and flat/spherical spaces to antiparallel-safe `polar_geodesic` (**CPU/GPU**).
+- **Exact `VrcQuire64` isometry error (`pairwise_isometry_error_exact`):** 448-bit cancellation-proof Frobenius distance distortion `||D_orig - D_desp||_F / ||D_orig||_F` with auto-scaling (`_with_base_exp`) and checked `meta` / `has_quire_issue` reporting. *(CPU reduction; GPU computes `isometry_partials` only.)*
+- **Slang AOT GPU kernel #15 (`dispatch_spectral_align_batch` / `*_device`):** Single-source Vulkan SPIR-V 1.3 + CUDA PTX/NVRTC (all 15 kernels NVRTC-verified) + CPU fallback for `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, and `isometry_partials` (`linear`/`polar` interpolation on GPU).
+- **Indirect `E8-DP4A` fidelity gain (`rate_distortion_profile`) & `pyo3 0.29.3` security upgrade:** `latent_geometry.rate_distortion_profile` now evaluates `E8Dp4aPair128::pack_128_refined` with symmetric 2-bit `{-3, -1, +1, +3}` levels instead of the prior single-coset `D_8 + 1/2` parity restriction (`-6.55%` MSE and `-0.074 KL` across 20 Granite-1B layers; `project_to_e8`/`project_to_d8` and `quant_lattice_batch` GPU are unchanged, and the `4.35x` AVX2 `e8_dp4a` CPU matvec in Rust/downstream `versorc-moe` has no direct Python binding). Upgraded `pyo3 0.26.0 -> 0.29.3`, clearing Dependabot advisories `GHSA-36hh-v3qg-5jq4` (high) and `GHSA-chgr-c6px-7xpp` (medium).
+
+## `v0.2.5` GPU Speed, Precision & Visual Report (Archived 14-Kernel Snapshot)
 
 Full offline HTML report (`fig1`..`fig7`, audits, and all GPU tables): [docs/reports/versorc_math_canonical_report.html](https://github.com/versorc/versorc-math/blob/main/docs/reports/versorc_math_canonical_report.html) ([raw download](https://raw.githubusercontent.com/versorc/versorc-math/main/docs/reports/versorc_math_canonical_report.html)).
 
@@ -75,9 +85,9 @@ pip install "versorc-math[interop]"
 
 Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using safe dynamic loading (`libcuda.so` / `libvulkan.so.1`). Missing GPU drivers never panic; `UniversalComputeContext.init("auto")` emits a `UserWarning` and falls back to `CPU-SIMD` (pass `strict=True` to raise `RuntimeError` instead).
 
-## Exported API (`43` Root Symbols in `versorc_math.__all__`, `v0.2.6` Local Prep)
+## Exported API (`43` Root Symbols in `versorc_math.__all__`, `v0.2.6`)
 
-| Domain | Exported Symbols | Execution Backend (`v0.2.6` Prep) |
+| Domain | Exported Symbols | Execution Backend (`v0.2.6`) |
 | :--- | :--- | :--- |
 | **Euclidean & Planar GA** | `Cl3`, `Cl2` | CPU (`dispatch_cl3_batch`, `dispatch_cl2_batch` on GPU/CPU) |
 | **Projective GA (PGA 3D)** | `PgaMotor`, `PgaPoint`, `PgaPlane`, `PgaLine`, `Quaternion`, `DualQuaternion` | CPU (`dispatch_pga_transform`, `dispatch_quat_batch` on GPU/CPU) |
@@ -301,15 +311,26 @@ versorc-math precondition --distribution dirac --dim 768 --out precond_report.js
 versorc-math audit --backends available
 ```
 
-### What's New in `v0.2.6` (Local Release Prep)
+### 11. Alignment, Coverage Guard, Deployable Spectral Fields & Exact Distortion (`v0.2.6`)
 
-Prepared locally on `main` (pending `git push`, tag `v0.2.6`, and PyPI publication). Full version history lives in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md); figures `fig1..fig7` and the offline HTML report above remain the archived `v0.2.5` (14-kernel) snapshot.
+```python
+import versorc_math as vm
 
-- `latent_geometry.orthogonal_procrustes` / `orthogonal_procrustes_from_cross_cov` (`O(d)` / `SO(d)` / rectangular Jacobi SVD; solver on CPU, `procrustes_apply` on GPU/CPU).
-- `latent_geometry.affine_ridge_align(a, b, lam=1e-2, eval_a=None, max_mahalanobis_ratio=3.0, procrustes_fallback=True)` (centered `f64` Cholesky Ridge with Mahalanobis^2 OOD coverage guard and automatic Procrustes fallback; CPU-only).
-- `latent_geometry.pairwise_isometry_error_exact` / `_with_base_exp` (448-bit `VrcQuire64` Frobenius distortion; GPU computes `isometry_partials` only).
-- `spectral_field` submodule: `WalshSpectralField64`, `DctSpectralField2D`, `select_interp_mode(delta_rel, threshold=0.25)`, and GPU kernel #15 (`dispatch_spectral_align_batch` / `*_device`, supporting `linear` and `polar` modes on GPU; `poincare_geodesic` is CPU-only).
-- `latent_geometry.rate_distortion_profile` (indirect `E8-DP4A` improvement): now measures `E8Dp4aPair128::pack_128_refined` with symmetric 2-bit `{-3, -1, +1, +3}` levels instead of the prior single-coset `D_8 + 1/2` parity restriction (`-6.55%` MSE and `-0.074 KL` across 20 stacked Granite-1B layers, same `36 B / 128w` layout). Note that `project_to_e8` / `project_to_d8` (`E8Lattice`) and `quant_lattice_batch` GPU are unchanged, and the 4-row AVX2+FMA+F16C `e8_dp4a` CPU matvec (`4.35x` in Rust / downstream `versorc-moe`) has no direct Python binding.
+a = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0]]
+b = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]
+
+rot = vm.latent_geometry.orthogonal_procrustes(a, b, proper_rotation=True)
+ridge = vm.latent_geometry.affine_ridge_align(a, b, eval_a=a, max_mahalanobis_ratio=3.0, procrustes_fallback=True)
+mode = vm.spectral_field.select_interp_mode(delta_rel=0.40)  # "polar_geodesic"
+field = vm.spectral_field.WalshSpectralField64.from_dense_pair(a, b, top_k=2, interp_mode=mode)
+mid = field.deploy_at(0.5)
+d_a = vm.latent_geometry.pairwise_euclidean_distances(a)
+d_mid = vm.latent_geometry.pairwise_euclidean_distances([[float(v) for v in row] for row in mid])
+iso = vm.latent_geometry.pairwise_isometry_error_exact(
+    [v for row in d_a for v in row], [v for row in d_mid for v in row]
+)
+print(f"mode={mode} rot_res={rot['residual_fro']:.2e} fallback={ridge['fallback_used']} iso_err={iso['error']:.4f}")
+```
 
 ## Common Conventions & Pitfalls
 
