@@ -93,9 +93,9 @@ matvec_clifford_3bit_auto(
 
 ---
 
-## 5. `E8-DP4A` 4-Row AVX2 + FMA + F16C Kernel (`fa0d871` + `bec1a81`)
+## 5. `E8-DP4A` 4-Row AVX2 + FMA + F16C Kernel (`19ee8c3` + `49a32f3`)
 
-Commit `fa0d871` added internal vectorized CPU helpers (`dot_e8_group64_avx2`, `dot_row_e8_prepared_avx2`, and 4-row register-blocked `matvec_e8_prepared_avx2_fma_f16c`) in [`src/quantization/e8_dp4a.rs`](../src/quantization/e8_dp4a.rs) — automatically dispatched by public `dot_row_e8_dp4a_prepared`, `matvec_e8_dp4a_prepared`, and `matvec_e8_dp4a_bytes_prerotated` — using `_mm256_maddubs_epi16` on unsigned 2-bit codes $u \in \{0, 1, 2, 3\}$ with `3 * (q8_sum_x8 >> 3)` bias subtraction, `vcvtph2ps`, and software prefetching at 4 pairs. Commit `bec1a81` subsequently removed the single-coset `D_8 + 1/2` even-sum parity restriction in `project_to_d8_box`, retaining the identical 36-byte wire format and `{-3, -1, +1, +3}` zero-LUT DP4A unpacking (benefiting `latent_geometry::rate_distortion_profile` and downstream `versorc-moe` Tier-2 CPU / `.vrc` compilation; `src/lattice/e8.rs` and GPU `quant_lattice_batch.slang` remain unchanged).
+Commit `19ee8c3` added internal vectorized CPU helpers (`dot_e8_group64_avx2`, `dot_row_e8_prepared_avx2`, and 4-row register-blocked `matvec_e8_prepared_avx2_fma_f16c`) in [`src/quantization/e8_dp4a.rs`](../src/quantization/e8_dp4a.rs) — automatically dispatched by public `dot_row_e8_dp4a_prepared`, `matvec_e8_dp4a_prepared`, and `matvec_e8_dp4a_bytes_prerotated` — using `_mm256_maddubs_epi16` on unsigned 2-bit codes $u \in \{0, 1, 2, 3\}$ with `3 * (q8_sum_x8 >> 3)` bias subtraction, `vcvtph2ps`, and software prefetching at 4 pairs. Commit `49a32f3` subsequently removed the single-coset `D_8 + 1/2` even-sum parity restriction in `project_to_d8_box`, retaining the identical 36-byte wire format and `{-3, -1, +1, +3}` zero-LUT DP4A unpacking (benefiting `latent_geometry::rate_distortion_profile` and downstream `versorc-moe` Tier-2 CPU / `.vrc` compilation; `src/lattice/e8.rs` and GPU `quant_lattice_batch.slang` remain unchanged).
 
 - **Measured CPU Tier-2 gain** (`7168 × 2048` SwiGLU expert, `11.81 MiB` in `E8-DP4A`, persistent 8-thread pool, `AMD Ryzen 7 6800H`):
   - Full `E8-DP4A`: `5.3555 ms` (`2.3 GB/s` scalar) → **`1.2325 ms` (`10.0 GB/s`, `4.35×` speedup)**, overtaking CPU `C4-DP4A` (`1.5457 ms`, `15.1 GB/s`).

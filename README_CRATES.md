@@ -30,7 +30,7 @@
 
 **Pure-Rust geometric algebra, exact reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and opt-in GPU compute — with zero required runtime dependencies.** Embed `Cl(p,q,r)`, 64-byte DOP kernels (`VrcLine64` / `VrcBlock64` / `VrcQuire64`), `O(N)` BCSR SP2, `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field`, and 15 Slang AOT shaders (`Vulkan SPIR-V 1.3`, `CUDA PTX/NVRTC`, `CPU SIMD`) directly into Rust systems.
 
-| Built Today (`v0.2.6` local prep) | Entry Modules | Practical Problem Solved |
+| Built Today (`v0.2.6`) | Entry Modules | Practical Problem Solved |
 | :--- | :--- | :--- |
 | **Geometric & DOP Kernels** | `Cl3`, `PgaMotor`, `CgaSphere64`, `Cl3Rotor`, `VrcLine64`, `VrcQuire64` | Cache-line aligned rotations, inversions, and cancellation-free 448-bit reductions |
 | **Quantum Chemistry & Quantization** | `sp2`, `E8Dp4aPair128`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `DyadicWalshVersor` | `O(N)` gapped spectral purification and low-bit outlier-smeared representations |
@@ -92,17 +92,19 @@ versorc-math = "0.2.6"
 | `gpu` (Slang AOT) | `dispatch_manifold_grid_batch`, `dispatch_stat_latent_batch`, `dispatch_spectral_align_batch` (plus `*_device` persistent VRAM ops) | Single-source Slang AOT kernels (`15` total): 2D curvature/pullback/spectral conditioning, Fisher-Rao + pairwise L2, and deployable spectral fields (`linear`/`polar` only on GPU) / Procrustes apply / isometry partials |
 | `VrcQuire64` & `PoincarePoint64` | `dot_f32_exact_checked`, `sum_f64_exact_checked`, `exp_map`, `log_map`, `geodesic_arc`, `karcher_mean_with_report` | Non-silent `(f64, u8)` Quire status reporting and arbitrary-base-point Riemannian exp/log maps with Karcher convergence diagnostics |
 
-## What Is New in `v0.2.6` (Local Release Prep)
+## What Is New in `v0.2.6`
 
-Prepared locally on `main` (pending `git push` and tag `v0.2.6`; full iteration record in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md)). Note that the HTML report and `fig7` above remain the archived `v0.2.5` (14-kernel) snapshot.
+Merged on `main` (PR #16, pending tag `v0.2.6` for `crates.io` publication; full history across `v0.1.0`–`v0.2.6` in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md)). The offline HTML report and `fig7` above remain the archived `v0.2.5` (14-kernel) snapshot.
 
-- `latent_geometry::{orthogonal_procrustes, orthogonal_procrustes_from_cross_cov}` (`O(d)` / `SO(d)` / rectangular Jacobi SVD + `.to_householder_chain()`, CPU-only solver; matrix application runs on GPU via `procrustes_apply`).
-- `latent_geometry::affine_ridge_align` (centered `f64` Cholesky Ridge aligner with Mahalanobis^2 coverage guard and automatic `orthogonal_procrustes` fallback; CPU-only).
-- `latent_geometry::{pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp}` (448-bit `VrcQuire64` Frobenius distortion with checked `meta` flags; GPU computes `isometry_partials` only).
-- `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` (truncated deployable fields with `delta_rel < 0.25` geometry gate and antiparallel safeguard; GPU supports `linear`/`polar`, CPU supports `poincare_geodesic`).
-- `gpu`: Slang AOT kernel #15 (`spectral_align_batch`: `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, `isometry_partials`) compiled to SPIR-V, CUDA PTX, and NVRTC fallback.
-- `quantization::e8_dp4a::{E8Dp4aPair128, dot_row_e8_dp4a_prepared, matvec_e8_dp4a_prepared, matvec_e8_dp4a_bytes_prerotated}`: public entry points auto-dispatching to the internal 4-row AVX2+FMA+F16C kernel (`4.35x` CPU speedup on `7168x2048`), with symmetric 2-bit `{-3, -1, +1, +3}` quantization in `pack_128_refined` (`-6.55%` MSE and `-0.074 KL` across 20 Granite-1B layers vs prior single-coset `D_8 + 1/2`, same `36 B / 128w` layout; CPU-only in this crate).
-  - **Impacted modules:** `quantization::e8_dp4a` CPU matvec/dot, `latent_geometry::rate_distortion_profile`, and downstream `versorc-moe` (Tier-2 CPU fallback and `.vrc` compilation). **Unchanged:** `src/lattice/e8.rs` (`E8Lattice`), `quant_lattice_batch.slang` GPU, `Clifford3Bit*`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `KvQ8Block64`, `sp2`, and the remaining Slang kernels.
+| Pillar | Public API | Problem Solved & Backend Scope |
+| :--- | :--- | :--- |
+| **Orthogonal Procrustes** | `latent_geometry::{orthogonal_procrustes, orthogonal_procrustes_from_cross_cov}` + `.to_householder_chain()` | Aligns rotated/permuted or rectangular (`dim_a != dim_b`) latent spaces via `f64` Jacobi SVD (`O(d)` / `SO(d)`), matching `nalgebra` / `scipy` (`< 1e-10`). **CPU solver**; matrix apply runs on GPU via `procrustes_apply`. |
+| **Coverage-Guarded Affine Ridge** | `latent_geometry::affine_ridge_align` | Fits centered `f64` Cholesky `(W, b)` when rigid rotations leave non-isometric gaps. Audits regularized Mahalanobis^2 coverage (`DEFAULT_MAX_MAHALOBIS_RATIO = 3.0`) and conditioning, falling back automatically to `orthogonal_procrustes` (`ood_coverage_exceeded` / `ill_conditioned`). **CPU-only**. |
+| **Deployable Spectral Fields & Gate** | `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` | Compresses matrices / 2D grids into truncated coefficients deployed at `alpha in [0, 1]`. `select_interp_mode(delta_rel, threshold=0.25)` routes hierarchical spaces (`< 0.25`) to `poincare_geodesic` (**CPU-only**) and flat/spherical spaces to antiparallel-safe `polar_geodesic` (**CPU/GPU**). |
+| **Exact `VrcQuire64` Isometry Error** | `latent_geometry::{pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp}` | Auto-scaled 448-bit Frobenius distortion `||D_orig - D_desp||_F / ||D_orig||_F` with checked `meta` / `has_quire_issue` flags. **CPU reduction**; GPU computes `isometry_partials` only. |
+| **Slang AOT Kernel #15** | `dispatch_spectral_align_batch` (`*_device`) | Single-source Vulkan SPIR-V 1.3 + CUDA PTX/NVRTC (all 15 kernels NVRTC-verified) + CPU fallback: `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, `isometry_partials` (`linear`/`polar` interpolation on GPU). |
+| **AVX2 & Symmetric 2-Bit `E8-DP4A`** | `quantization::e8_dp4a::{E8Dp4aPair128, dot_row_e8_dp4a_prepared, matvec_e8_dp4a_prepared, matvec_e8_dp4a_bytes_prerotated}` | Auto-dispatches to internal 4-row AVX2+FMA+F16C kernel (**`4.35x` CPU speedup** on `7168x2048`: `5.3555 -> 1.2325 ms`, `10.0 GB/s`). Drops single-coset `D_8 + 1/2` parity in `project_to_d8_box` (`{-3,-1,+1,+3}`, same `36 B / 128w` zero-LUT DP4A wire format, **`-6.55%` MSE** / **`-0.074 KL`** across 20 Granite-1B layers). **Improves:** `e8_dp4a` CPU matvec/dot, `latent_geometry::rate_distortion_profile`, downstream `versorc-moe` Tier-2 CPU / `.vrc` compiler. **Unchanged:** `src/lattice/e8.rs`, `quant_lattice_batch` GPU, `Clifford3Bit*`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `KvQ8Block64`, `sp2`, and other Slang kernels. |
+| **Security (`pyo3 0.29.3`)** | Optional `python` feature | Upgraded `pyo3 0.26.0 -> 0.29.3` with explicit `from_py_object` on 32 `Clone` `#[pyclass]` types, closing Dependabot `GHSA-36hh-v3qg-5jq4` (high) and `GHSA-chgr-c6px-7xpp` (medium). |
 
 ## Quickstart Recipes
 
@@ -309,6 +311,41 @@ fn run_gpu() -> Result<(), String> {
     assert_eq!(out, vec![5.0, 7.0, 9.0]);
     Ok(())
 }
+```
+
+### 8. Cross-Model Alignment, Deployable Spectral Fields & Exact Distortion (`v0.2.6`)
+
+```rust
+use versorc_math::latent_geometry::{
+    affine_ridge_align, orthogonal_procrustes, pairwise_euclidean_distances,
+    pairwise_isometry_error_exact,
+};
+use versorc_math::spectral_field::{select_interp_mode, WalshSpectralField64};
+
+let a = [
+    1.0_f64, 0.0, 0.0, 0.0,
+    0.0, 1.0, 0.0, 0.0,
+    -1.0, 0.0, 0.0, 0.0,
+    0.0, -1.0, 0.0, 0.0,
+];
+let b = [
+    0.0_f64, 1.0, 0.0, 0.0,
+    -1.0, 0.0, 0.0, 0.0,
+    0.0, -1.0, 0.0, 0.0,
+    1.0, 0.0, 0.0, 0.0,
+];
+
+let rot = orthogonal_procrustes(&a, &b, 4, 4, 4, true, 1e-12, 64).unwrap();
+let ridge = affine_ridge_align(&a, &b, 4, 4, 4, 1e-2, Some(&a), 4, 3.0, true).unwrap();
+let mode = select_interp_mode(0.40, 0.25).unwrap(); // PolarGeodesic
+let field = WalshSpectralField64::from_dense_pair(&a, &b, 4, 4, 2, false, 42, mode).unwrap();
+let mid = field.deploy_at(0.5).unwrap();
+let a_f32: Vec<f32> = a.iter().map(|&v| v as f32).collect();
+let mid_f32: Vec<f32> = mid.iter().map(|&v| v as f32).collect();
+let d_a = pairwise_euclidean_distances(&a_f32, 4, 4).unwrap();
+let d_mid = pairwise_euclidean_distances(&mid_f32, 4, 4).unwrap();
+let iso = pairwise_isometry_error_exact(&d_a, &d_mid).unwrap();
+assert!(rot.residual_fro < 1e-10 && !ridge.fallback_used && iso.error.is_finite());
 ```
 
 ## Numerical & Domain Boundaries

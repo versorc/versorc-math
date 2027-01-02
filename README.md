@@ -32,7 +32,7 @@
 
 **Pure-Rust Clifford Geometric Algebra, 64-byte DOP versor kernels, exact 448-bit reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and 15 Slang AOT GPU kernels (`Vulkan SPIR-V` + `CUDA PTX/NVRTC` + `CPU SIMD`) — zero required runtime dependencies.** Ships zero-copy PyO3 bindings, PEP 561 `.pyi` stubs, and the `versorc-math` CLI under the **Apache License 2.0**.
 
-| What You Can Run Today (`v0.2.6` local prep) | Rust / Python / CLI | Practical Outcome |
+| What You Can Run Today (`v0.2.6`) | Rust / Python / CLI | Practical Outcome |
 | :--- | :--- | :--- |
 | **Geometric Algebra, DOP & Quantum Chemistry** | `Cl3`, `PgaMotor`, `CgaSphere64`, `Cl3Rotor`, `VrcLine64`/`Quire64`, `sp2` | Branchless `SE(3)`/`CGA` transforms, cancellation-free reductions, `O(N)` BCSR SP2 |
 | **LLM / Embedding Geometry & Preconditioning** | `latent_geometry`, `DyadicWalshVersor`, `versorc-math representations` / `precondition` | Spectral rank, unbiased `HSIC_1` CKA (+ null control), BW, TwoNN, `E8`/`C4`/`TQ64`/`KvQ8` probes |
@@ -64,18 +64,53 @@
 
 Additional canonical figures from the offline report: [Matched-Byte Compression Regimes (`fig3`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig3_ga_compression_benchmarks.png) and [Internuclear Dynamics & `CauchyManifoldPoint64` Resonances (`fig5`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig5_internuclear_dynamics.png).
 
-### What's New in `v0.2.6` (Local Release Prep)
+### What's New in `v0.2.6` (Alignment, Deployable Spectral Fields, Slang #15 & AVX2 `E8-DP4A`)
 
-Prepared locally on `main` (pending `git push`, tag `v0.2.6`, `crates.io`, and PyPI publication). Full version history across `v0.1.0`–`v0.2.6` lives in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md); silicon evidence and the two-horizon roadmap live in [explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md](https://github.com/versorc/versorc-math/blob/main/explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md):
+`v0.2.6` is merged on `main` (PR #16, pending tag `v0.2.6` for `crates.io` / PyPI publication). It adds the complete cross-model alignment, spectral-compression, and exact-distortion toolkit alongside a vectorized, higher-fidelity `E8-DP4A` CPU codec and the `pyo3 0.29.3` security upgrade. Full iteration history lives in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md); silicon evidence and the two-horizon roadmap live in [explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md](https://github.com/versorc/versorc-math/blob/main/explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md).
 
-| Capability | Rust / Python API | Verified Highlight |
-| :--- | :--- | :--- |
-| **Orthogonal Procrustes (`O(d)` / `SO(d)` / rectangular)** | `latent_geometry::orthogonal_procrustes`, `_from_cross_cov`, `.to_householder_chain()` | Pure-Rust `f64` Jacobi SVD matching `nalgebra` / `scipy.linalg.orthogonal_procrustes` (`< 1e-10`) |
-| **Coverage-Guarded Affine Ridge Aligner** | `latent_geometry::affine_ridge_align` | Centered `f64` Cholesky Ridge (`W, b`) with Mahalanobis² coverage audit and automatic fallback to `orthogonal_procrustes` (`ood_coverage_exceeded` / `ill_conditioned`) |
-| **Deployable Spectral Fields & Geometry Gate** | `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` | Truncated Walsh-Hadamard / 2D DCT-II compressors with linear, polar (antiparallel-safe), and Poincaré geodesic interpolation gated by `delta_rel < 0.25` |
-| **Exact `VrcQuire64` Isometry Error** | `latent_geometry::pairwise_isometry_error_exact`, `_with_base_exp` | Auto-scaled 448-bit Frobenius distance distortion `||D_orig - D_desp||_F / ||D_orig||_F` with checked `meta` flags |
-| `spectral_align_batch` (`op_code 0..=3`) | `dispatch_spectral_align_batch` (`*_device`) | `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, and `isometry_partials` across CPU / Vulkan / CUDA (`linear`/`polar` interpolation on GPU; `poincare_geodesic` is CPU-only) |
-| **`E8-DP4A` AVX2+FMA+F16C + Symmetric 2-Bit** | `quantization::e8_dp4a::{E8Dp4aPair128, dot_row_e8_dp4a_prepared, matvec_e8_dp4a_prepared, matvec_e8_dp4a_bytes_prerotated}` *(auto-dispatches to internal 4-row AVX2+FMA+F16C kernel)* | **`4.35×` CPU speedup** on `7168×2048` (`5.3555 → 1.2325 ms`, `10.0 GB/s`); removed single-coset `D_8 + 1/2` parity restriction (`{-3,-1,+1,+3}` zero-LUT DP4A, **`-6.55%` MSE** and **`-0.074 KL`** across 20 stacked Granite-1B layers, same `36 B / 128w` wire format). **Improves:** `e8_dp4a` CPU matvec/dot, `latent_geometry::rate_distortion_profile` (Rust + Python), and downstream `versorc-moe` Tier-2 CPU / `.vrc` compilation. **Unchanged:** `src/lattice/e8.rs`, `quant_lattice_batch` GPU, and all other codecs/kernels. |
+#### 1. Cross-Architecture Representation Alignment (`orthogonal_procrustes` & `affine_ridge_align`)
+Comparing activations across different seeds, hidden widths, or model families fails in raw coordinates because representations are freely rotated, permuted, or rescaled. `v0.2.6` provides two complementary pure-Rust `f64` solvers (CPU-only; matrix application also runs on GPU via `procrustes_apply`):
+- **`orthogonal_procrustes` / `orthogonal_procrustes_from_cross_cov`:** One-sided Jacobi SVD matching `nalgebra` / `scipy.linalg.orthogonal_procrustes` (`< 1e-10`), supporting `O(d)`, proper rotations `SO(d)` (`proper_rotation = true`), rectangular dimensions (`dim_a != dim_b`), and `.to_householder_chain()` factorization into 1-versor reflections.
+- **`affine_ridge_align`:** When rigid rotations leave non-isometric residuals (for example, different training seeds or architectures), centered Cholesky Ridge fits an affine map `(W, b)`. Because linear/affine maps extrapolate badly outside their calibration distribution, `affine_ridge_align` audits regularized **Mahalanobis^2 coverage** on optional `eval_a` samples (`DEFAULT_MAX_MAHALOBIS_RATIO = 3.0`) and checks conditioning — **automatically falling back to `orthogonal_procrustes`** with explicit `fallback_reason` (`"ood_coverage_exceeded"` or `"ill_conditioned"`).
+
+#### 2. Deployable Spectral Fields & Geometry Gate (`spectral_field`)
+Instead of storing dense matrices or 2D fields, `WalshSpectralField64` (1D/row-wise Walsh-Hadamard) and `DctSpectralField2D` (2D DCT-II grids) compress a single object or a paired transition `(A, B)` into truncated spectral coefficients deployed on demand at `alpha in [0, 1]` (`0 -> A`, `1 -> B`, `0.5 -> fused midpoint`).
+- **`select_interp_mode(delta_rel, threshold=0.25)`:** Uses Gromov delta-hyperbolicity (`latent_geometry::gromov_delta_hyperbolicity`) as an automatic curvature gate — selecting **`poincare_geodesic`** for tree-like/hierarchical spaces (`delta_rel < 0.25`) and antiparallel-safe **`polar_geodesic`** for flat/spherical/product spaces (`delta_rel >= 0.25`). *(Linear and polar interpolation run on both CPU and GPU; `poincare_geodesic` is CPU-only.)*
+
+#### 3. Cancellation-Free `VrcQuire64` Isometry Distortion (`pairwise_isometry_error_exact`)
+Measures how faithfully a deployed manifold preserves original pairwise distances, `||D_orig - D_desp||_F / ||D_orig||_F`, accumulated inside the 448-bit `VrcQuire64` super-accumulator with automatic power-of-two prescaling (`pairwise_isometry_error_with_base_exp`) and checked `meta` / `has_quire_issue` reporting.
+
+#### 4. Slang AOT GPU Kernel #15 (`spectral_align_batch`)
+Compiled ahead-of-time from a single Slang source to Vulkan SPIR-V 1.3, CUDA PTX (`SM 7.5+`), NVRTC fallback (all 15 kernels NVRTC-verified), and CPU fallback via `dispatch_spectral_align_batch` / `*_device`: `walsh_deploy` (`op_code = 0`), `dct2_deploy` (`1`), `procrustes_apply` (`2`), and `isometry_partials` (`3`).
+
+#### 5. Vectorized & Refined `E8-DP4A` (`4.35x` CPU Speedup, `-6.55%` MSE)
+- **Performance:** Public entry points `quantization::e8_dp4a::{matvec_e8_dp4a_prepared, dot_row_e8_dp4a_prepared, matvec_e8_dp4a_bytes_prerotated}` now dispatch automatically to an internal 4-row register-blocked AVX2+FMA+F16C kernel (`7168x2048`: `5.3555 ms / 2.3 GB/s -> 1.2325 ms / 10.0 GB/s`, **`4.35x` speedup**).
+- **Fidelity:** Removed the single-coset `D_8 + 1/2` even-sum parity constraint inside `project_to_d8_box`, keeping the bit-identical `36 B / 128w` (`2.25 bpw`) zero-LUT SWAR DP4A layout over symmetric 2-bit levels `{-3, -1, +1, +3}` (**`-6.55%` MSE** and **`-0.074 KL`** prose across 20 stacked Granite-1B layers).
+- **What improves vs. unchanged:** Directly improves `e8_dp4a` CPU matvec/dot, `latent_geometry::rate_distortion_profile` (Rust + Python), and downstream `versorc-moe` Tier-2 CPU execution and `.vrc` compilation. Exact Conway-Sloane `E8` (`src/lattice/e8.rs`), GPU `quant_lattice_batch`, `Clifford3Bit*`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `KvQ8Block64`, `sp2`, and the remaining Slang kernels are unchanged.
+
+#### 6. Security & Stability (`pyo3 0.29.3`)
+Upgraded `pyo3` from `0.26.0` to `0.29.3` (explicit `from_py_object` on all 32 `Clone` `#[pyclass]` types), resolving Dependabot advisories `GHSA-36hh-v3qg-5jq4` (high) and `GHSA-chgr-c6px-7xpp` (medium) — neither vulnerable API was used in `src/python/`.
+
+```python
+import versorc_math as vm
+
+a = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0]]
+b = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]
+
+rot = vm.latent_geometry.orthogonal_procrustes(a, b, proper_rotation=True)
+ridge = vm.latent_geometry.affine_ridge_align(a, b, eval_a=a, procrustes_fallback=True)
+mode = vm.spectral_field.select_interp_mode(delta_rel=0.40)  # -> "polar_geodesic"
+field = vm.spectral_field.WalshSpectralField64.from_dense_pair(a, b, top_k=2, interp_mode=mode)
+mid = field.deploy_at(0.5)
+d_a = vm.latent_geometry.pairwise_euclidean_distances(a)
+d_mid = vm.latent_geometry.pairwise_euclidean_distances([[float(v) for v in row] for row in mid])
+iso = vm.latent_geometry.pairwise_isometry_error_exact(
+    [v for row in d_a for v in row], [v for row in d_mid for v in row]
+)
+print(mode, round(rot["residual_fro"], 6), ridge["fallback_used"], round(iso["error"], 4))
+```
+
+*Note: `docs/reports/versorc_math_canonical_report.html` and `fig1..fig7` remain the archived `v0.2.5` (14-kernel) visual benchmark snapshot.*
 
 ### Foundation Architecture Summary (`v0.2.1` - `v0.2.5`, Technical Text Reference)
 
