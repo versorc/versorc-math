@@ -51,7 +51,7 @@ create_exception!(_versorc_math, QuirePrecisionError, PyArithmeticError);
 // ============================================================================
 
 /// Read-only 1D or 2D `float64` buffer exposing PEP 3118 (`memoryview`) and `__array_interface__`.
-#[pyclass(name = "VersorBufferF64")]
+#[pyclass(from_py_object, name = "VersorBufferF64")]
 #[derive(Clone)]
 pub struct VersorBufferF64 {
     data: Vec<f64>,
@@ -686,7 +686,7 @@ fn py_product_manifold_distance(
     })
 }
 
-#[pyclass(name = "GaussianManifoldPoint64")]
+#[pyclass(from_py_object, name = "GaussianManifoldPoint64")]
 #[derive(Clone)]
 pub struct PyGaussianManifoldPoint64 {
     pub inner: GaussianManifoldPoint64,
@@ -806,7 +806,7 @@ impl PyGaussianManifoldPoint64 {
     }
 }
 
-#[pyclass(name = "FisherTrajectory64")]
+#[pyclass(from_py_object, name = "FisherTrajectory64")]
 #[derive(Clone)]
 pub struct PyFisherTrajectory64 {
     pub inner: FisherTrajectory64,
@@ -984,7 +984,7 @@ impl PyFisherTrajectory64 {
     }
 }
 
-#[pyclass(name = "CauchyManifoldPoint64")]
+#[pyclass(from_py_object, name = "CauchyManifoldPoint64")]
 #[derive(Clone)]
 pub struct PyCauchyManifoldPoint64 {
     pub inner: CauchyManifoldPoint64,
@@ -1065,7 +1065,7 @@ impl PyCauchyManifoldPoint64 {
     }
 }
 
-#[pyclass(name = "ExponentialManifold1D")]
+#[pyclass(from_py_object, name = "ExponentialManifold1D")]
 #[derive(Clone, Copy)]
 pub struct PyExponentialManifold1D {
     pub inner: ExponentialManifold1D,
@@ -1126,7 +1126,7 @@ impl PyExponentialManifold1D {
     }
 }
 
-#[pyclass(name = "DiagGaussianManifold64")]
+#[pyclass(from_py_object, name = "DiagGaussianManifold64")]
 #[derive(Clone)]
 pub struct PyDiagGaussianManifold64 {
     pub inner: DiagGaussianManifold64,
@@ -1248,7 +1248,7 @@ impl PyDiagGaussianManifold64 {
 
 type PyFlowPathWithStatus = (Vec<(usize, usize)>, &'static str);
 
-#[pyclass(name = "ManifoldGrid2D")]
+#[pyclass(from_py_object, name = "ManifoldGrid2D")]
 #[derive(Clone)]
 pub struct PyManifoldGrid2D {
     inner: ManifoldGrid2D,
@@ -1519,7 +1519,7 @@ fn eff_rank_to_dict(
     Ok(out.unbind())
 }
 
-#[pyclass(name = "TrajectoryConfig")]
+#[pyclass(from_py_object, name = "TrajectoryConfig")]
 #[derive(Clone, Copy)]
 pub struct PyTrajectoryConfig {
     inner: TrajectoryConfig,
@@ -2505,7 +2505,7 @@ fn py_pairwise_isometry_error_with_base_exp(
     handle_isometry_quire_policy(py, rep, on_quire_issue)
 }
 
-#[pyclass(name = "WalshSpectralField64")]
+#[pyclass(from_py_object, name = "WalshSpectralField64")]
 #[derive(Clone)]
 pub struct PyWalshSpectralField64 {
     inner: WalshSpectralField64,
@@ -2690,7 +2690,7 @@ impl PyWalshSpectralField64 {
     }
 }
 
-#[pyclass(name = "DctSpectralField2D")]
+#[pyclass(from_py_object, name = "DctSpectralField2D")]
 #[derive(Clone)]
 pub struct PyDctSpectralField2D {
     inner: DctSpectralField2D,
