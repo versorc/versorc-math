@@ -29,7 +29,9 @@ use crate::quantization::clifford_4bit_dp4a::Clifford4Dp4aPair128;
 use crate::quantization::e8_dp4a::E8Dp4aPair128;
 use crate::quantization::turboquant::{KvQ8Block64, TurboQuantBlock64};
 use crate::reduction::CartanDieudonneDecomposer;
-use crate::stat_manifold::{binary_exp_f64, scale_pow2_exact, FisherTrajectory64, StatManifoldError};
+use crate::stat_manifold::{
+    binary_exp_f64, scale_pow2_exact, FisherTrajectory64, StatManifoldError,
+};
 use crate::versor::{DyadicWalshVersor, HouseholderChain};
 use std::error::Error;
 use std::fmt;
@@ -2454,11 +2456,11 @@ fn complete_orthonormal_columns(u_cols: &mut [Vec<f64>], rows: usize, valid_flag
             // Fallback search using deterministic pseudo-random direction
             let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ (j as u64);
             let mut cand = vec![0.0f64; rows];
-            for r in 0..rows {
+            for val in cand.iter_mut().take(rows) {
                 state = state
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
-                cand[r] = ((state >> 11) as f64 / (1u64 << 53) as f64) - 0.5;
+                *val = ((state >> 11) as f64 / (1u64 << 53) as f64) - 0.5;
             }
             project_out(&mut cand, &done, u_cols);
             let norm = cand.iter().map(|&v| v * v).sum::<f64>().sqrt();
@@ -2474,6 +2476,8 @@ fn complete_orthonormal_columns(u_cols: &mut [Vec<f64>], rows: usize, valid_flag
     }
 }
 
+type JacobiThinSvdResult = (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>, usize, bool);
+
 /// Thin SVD `M = U * diag(S) * V^T` via one-sided Jacobi rotations (requires `rows >= cols`).
 /// Avoids squaring the condition number `kappa(M)^2` of normal-equation eigensolvers.
 fn thin_svd_jacobi_tall(
@@ -2482,7 +2486,7 @@ fn thin_svd_jacobi_tall(
     cols: usize,
     tol: f64,
     max_sweeps: usize,
-) -> (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>, usize, bool) {
+) -> JacobiThinSvdResult {
     debug_assert!(rows >= cols);
     // Column-major working copies of W (= M initially) and V (= I initially)
     let mut w_cols: Vec<Vec<f64>> = (0..cols)
@@ -3243,8 +3247,7 @@ pub fn affine_ridge_align(
         if !procrustes_fallback {
             return Err(LatentGeometryError::DegenerateInput);
         }
-        let proc_res =
-            orthogonal_procrustes(a, b, n_samples, dim_a, dim_b, false, 1e-12, 64)?;
+        let proc_res = orthogonal_procrustes(a, b, n_samples, dim_a, dim_b, false, 1e-12, 64)?;
         return Ok(AffineRidgeResult {
             weights: proc_res.matrix,
             bias: vec![0.0f64; dim_b],
@@ -3309,8 +3312,7 @@ pub fn affine_ridge_align(
     }
 
     if procrustes_fallback && eval_a.is_some() && coverage_ratio > max_mahalanobis_ratio {
-        let proc_res =
-            orthogonal_procrustes(a, b, n_samples, dim_a, dim_b, false, 1e-12, 64)?;
+        let proc_res = orthogonal_procrustes(a, b, n_samples, dim_a, dim_b, false, 1e-12, 64)?;
         return Ok(AffineRidgeResult {
             weights: proc_res.matrix,
             bias: vec![0.0f64; dim_b],

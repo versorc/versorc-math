@@ -5345,18 +5345,30 @@ impl PyGpuComputeContext {
                         "Invalid walsh_deploy alpha or interp_mode",
                     ));
                 }
-                let (rows, dim, k, blk) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
-                if blk < 2 || !blk.is_power_of_two() || !dim.is_multiple_of(blk) || k == 0 || k > dim {
+                let (rows, dim, k, blk) =
+                    (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                if blk < 2
+                    || !blk.is_power_of_two()
+                    || !dim.is_multiple_of(blk)
+                    || k == 0
+                    || k > dim
+                {
                     return Err(PyValueError::new_err(
                         "Invalid walsh_deploy block_size or top_k",
                     ));
                 }
-                let rk = rows.checked_mul(k).ok_or_else(|| PyValueError::new_err("size overflow"))?;
-                let na = k.checked_add(rk).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let rk = rows
+                    .checked_mul(k)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let na = k
+                    .checked_add(rk)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
                 let nb = rk
                     .checked_add(if (flags & 1) != 0 { dim } else { 0 })
                     .ok_or_else(|| PyValueError::new_err("size overflow"))?;
-                let on = rows.checked_mul(dim).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let on = rows
+                    .checked_mul(dim)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
                 (na, nb, on, on)
             }
             1 => {
@@ -5365,19 +5377,30 @@ impl PyGpuComputeContext {
                         "Invalid dct2_deploy alpha or interp_mode",
                     ));
                 }
-                let (rows, cols, mr, mc) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                let (rows, cols, mr, mc) =
+                    (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
                 if rows < 2 || cols < 2 || mr == 0 || mc == 0 || mr > rows || mc > cols {
                     return Err(PyValueError::new_err("Invalid dct2_deploy dimensions"));
                 }
-                let modes = mr.checked_mul(mc).ok_or_else(|| PyValueError::new_err("size overflow"))?;
-                let on = rows.checked_mul(cols).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let modes = mr
+                    .checked_mul(mc)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let on = rows
+                    .checked_mul(cols)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
                 (modes, modes, on, on)
             }
             2 => {
                 let (ns, da, db) = (n_a as usize, n_b as usize, param0 as usize);
-                let na = ns.checked_mul(da).ok_or_else(|| PyValueError::new_err("size overflow"))?;
-                let nb = da.checked_mul(db).ok_or_else(|| PyValueError::new_err("size overflow"))?;
-                let on = ns.checked_mul(db).ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let na = ns
+                    .checked_mul(da)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let nb = da
+                    .checked_mul(db)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
+                let on = ns
+                    .checked_mul(db)
+                    .ok_or_else(|| PyValueError::new_err("size overflow"))?;
                 if da == 0 || db == 0 {
                     return Err(PyValueError::new_err("dim_a and dim_b must be > 0"));
                 }
@@ -5427,16 +5450,36 @@ impl PyGpuComputeContext {
                     .map_err(|_| PyValueError::new_err("CUDA buffer mutex poisoned"))?;
                 if std::ptr::eq(ab, bb) {
                     rt.dispatch_spectral_align_batch_device(
-                        &ag, &ag, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags,
-                        &mut og, synchronize,
+                        &ag,
+                        &ag,
+                        n_a,
+                        n_b,
+                        param0,
+                        param1,
+                        alpha,
+                        op_code,
+                        interp_mode,
+                        flags,
+                        &mut og,
+                        synchronize,
                     )
                 } else {
                     let bg = bb
                         .lock()
                         .map_err(|_| PyValueError::new_err("CUDA buffer mutex poisoned"))?;
                     rt.dispatch_spectral_align_batch_device(
-                        &ag, &bg, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags,
-                        &mut og, synchronize,
+                        &ag,
+                        &bg,
+                        n_a,
+                        n_b,
+                        param0,
+                        param1,
+                        alpha,
+                        op_code,
+                        interp_mode,
+                        flags,
+                        &mut og,
+                        synchronize,
                     )
                 }
                 .map_err(|e| PyValueError::new_err(format!("spectral_align_batch_device: {}", e)))
@@ -5460,7 +5503,14 @@ impl PyGpuComputeContext {
                     .lock()
                     .map_err(|_| PyValueError::new_err("Vulkan buffer mutex poisoned"))?;
                 let pc = crate::gpu::shaders::SpectralAlignBatchPushConstants::new(
-                    n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags,
+                    n_a,
+                    n_b,
+                    param0,
+                    param1,
+                    alpha,
+                    op_code,
+                    interp_mode,
+                    flags,
                 );
                 if std::ptr::eq(ab, bb) {
                     vk.execute_kernel_persistent(
@@ -5560,7 +5610,15 @@ impl PyGpuComputeContext {
                 let out = self
                     .inner
                     .dispatch_spectral_align_batch(
-                        a_flat, b_flat, n_a, n_b, param0, param1, alpha, op_code, interp_mode,
+                        a_flat,
+                        b_flat,
+                        n_a,
+                        n_b,
+                        param0,
+                        param1,
+                        alpha,
+                        op_code,
+                        interp_mode,
                         flags,
                     )
                     .map_err(|e| {

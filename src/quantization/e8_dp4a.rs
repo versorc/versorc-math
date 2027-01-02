@@ -427,8 +427,12 @@ unsafe fn dot_row_e8_prepared_avx2(
         if xs1 > 0.0 {
             let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g1).as_ptr() as *const __m256i);
             let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g1).as_ptr() as *const __m256i);
-            let a1 =
-                dot_e8_group64_avx2(p_ptr.add(20), xl, xh, *prep.q8_sum_x8.get_unchecked(g1) >> 3);
+            let a1 = dot_e8_group64_avx2(
+                p_ptr.add(20),
+                xl,
+                xh,
+                *prep.q8_sum_x8.get_unchecked(g1) >> 3,
+            );
             sum += (a1 as f32) * (ws1 * xs1);
         }
     }
@@ -504,8 +508,10 @@ unsafe fn matvec_e8_prepared_avx2_fma_f16c(
             let g0 = p * 2;
             let xs0 = *prep.scales.get_unchecked(g0);
             if xs0 > 0.0 {
-                let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g0).as_ptr() as *const __m256i);
-                let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g0).as_ptr() as *const __m256i);
+                let xl =
+                    _mm256_loadu_si256(prep.q8_lo.get_unchecked(g0).as_ptr() as *const __m256i);
+                let xh =
+                    _mm256_loadu_si256(prep.q8_hi.get_unchecked(g0).as_ptr() as *const __m256i);
                 let sum0 = unpack_and_madd(p0.add(4), m03, ones_16, xl, xh);
                 let sum1 = unpack_and_madd(p1.add(4), m03, ones_16, xl, xh);
                 let sum2 = unpack_and_madd(p2.add(4), m03, ones_16, xl, xh);
@@ -530,8 +536,10 @@ unsafe fn matvec_e8_prepared_avx2_fma_f16c(
             let g1 = g0 + 1;
             let xs1 = *prep.scales.get_unchecked(g1);
             if xs1 > 0.0 {
-                let xl = _mm256_loadu_si256(prep.q8_lo.get_unchecked(g1).as_ptr() as *const __m256i);
-                let xh = _mm256_loadu_si256(prep.q8_hi.get_unchecked(g1).as_ptr() as *const __m256i);
+                let xl =
+                    _mm256_loadu_si256(prep.q8_lo.get_unchecked(g1).as_ptr() as *const __m256i);
+                let xh =
+                    _mm256_loadu_si256(prep.q8_hi.get_unchecked(g1).as_ptr() as *const __m256i);
                 let sum0 = unpack_and_madd(p0.add(20), m03, ones_16, xl, xh);
                 let sum1 = unpack_and_madd(p1.add(20), m03, ones_16, xl, xh);
                 let sum2 = unpack_and_madd(p2.add(20), m03, ones_16, xl, xh);

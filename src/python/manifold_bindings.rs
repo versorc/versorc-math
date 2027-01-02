@@ -23,12 +23,12 @@ use crate::latent_geometry::{
     LatentGeometryError, ProcrustesResult, TrajectoryConfig, DEFAULT_MAX_MAHALOBIS_RATIO,
     EXACT_JACOBI_THRESHOLD,
 };
+use crate::manifold_grid::{
+    betti0_curve_1d, pullback_metric_2d, ManifoldGrid2D, ManifoldGridError,
+};
 use crate::spectral_field::{
     select_interp_mode, DctSpectralField2D, SpectralFieldError, SpectralInterpMode,
     WalshSpectralField64, DEFAULT_HYPERBOLICITY_GATE_THRESHOLD, SPECTRAL_FIELD_HEADER_BYTES,
-};
-use crate::manifold_grid::{
-    betti0_curve_1d, pullback_metric_2d, ManifoldGrid2D, ManifoldGridError,
 };
 use crate::stat_manifold::{
     exact_moments_auto_scaled, exact_moments_with_base_exps, product_manifold_distance,
@@ -2673,8 +2673,7 @@ impl PyWalshSpectralField64 {
             a_buf.push(v as f32);
         }
         let mut b_buf = Vec::with_capacity(
-            self.inner.coeffs_b.len()
-                + self.inner.signs().map_or(0, |s| s.len()),
+            self.inner.coeffs_b.len() + self.inner.signs().map_or(0, |s| s.len()),
         );
         for &v in &self.inner.coeffs_b {
             b_buf.push(v as f32);

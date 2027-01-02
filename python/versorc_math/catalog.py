@@ -302,7 +302,7 @@ _SECTIONS = {
                 "spectral_field",
                 "f = vm.spectral_field.WalshSpectralField64.from_dense_pair(a, b, top_k=16); g = vm.spectral_field.DctSpectralField2D.from_grid_pair(za, zb, 8, 8)",
                 "WalshSpectralField64, DctSpectralField2D, select_interp_mode, deploy_at(alpha), eval_point/eval_uv, interp_mode='linear'|'polar_geodesic'|'poincare_geodesic', gpu_pack_f32()",
-                "CPU (f64) + GPU f32 via dispatch_spectral_align_batch",
+                "CPU (f64) + GPU f32 (linear/polar only) via dispatch_spectral_align_batch",
                 "Deployable truncated Walsh-Hadamard & 2D DCT-II/Chebyshev spectral compressors with honest byte accounting and linear/polar/Poincare geodesic interpolation.",
             ),
             (

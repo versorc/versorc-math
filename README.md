@@ -32,7 +32,7 @@
 
 **Pure-Rust Clifford Geometric Algebra, 64-byte DOP versor kernels, exact 448-bit reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and 15 Slang AOT GPU kernels (`Vulkan SPIR-V` + `CUDA PTX/NVRTC` + `CPU SIMD`) — zero required runtime dependencies.** Ships zero-copy PyO3 bindings, PEP 561 `.pyi` stubs, and the `versorc-math` CLI under the **Apache License 2.0**.
 
-| What You Can Run Today (`v0.2.5`) | Rust / Python / CLI | Practical Outcome |
+| What You Can Run Today (`v0.2.6` local prep) | Rust / Python / CLI | Practical Outcome |
 | :--- | :--- | :--- |
 | **Geometric Algebra, DOP & Quantum Chemistry** | `Cl3`, `PgaMotor`, `CgaSphere64`, `Cl3Rotor`, `VrcLine64`/`Quire64`, `sp2` | Branchless `SE(3)`/`CGA` transforms, cancellation-free reductions, `O(N)` BCSR SP2 |
 | **LLM / Embedding Geometry & Preconditioning** | `latent_geometry`, `DyadicWalshVersor`, `versorc-math representations` / `precondition` | Spectral rank, unbiased `HSIC_1` CKA (+ null control), BW, TwoNN, `E8`/`C4`/`TQ64`/`KvQ8` probes |
@@ -54,7 +54,7 @@
 | `fisher_rao_cauchy` (`N=65,536`) | `--` / `1.070` | **0.031** | **0.008** | `2.40e-7` / `2.31e-7` |
 | `pairwise_l2` (`1024x512`) | `258.47` / `--` | **11.980** | **11.987** | `7.73e-7` / `7.73e-7` |
 
-*Exact `NaN`/`Inf` mask parity across all backends. Full 14-kernel 1-shot and persistent `DeviceBufferF32` tables appear in [Universal GPU Compute Shaders](#universal-gpu-compute-shaders-slang-aot-cuda--vulkan--cpu-fallback) and [Section 8 of the HTML report](https://github.com/versorc/versorc-math/blob/main/docs/reports/README.md).*
+*Exact `NaN`/`Inf` mask parity across all backends. All 15 Slang AOT kernels are listed in [Universal GPU Compute Shaders](#universal-gpu-compute-shaders-slang-aot-cuda--vulkan--cpu-fallback) (14 benchmarked in the archived `v0.2.5` [Section 8 HTML report](https://github.com/versorc/versorc-math/blob/main/docs/reports/README.md); kernel #15 `spectral_align_batch` is parity-tested across CPU/Vulkan/CUDA).*
 
 | Orthogonal Preconditioning (`DyadicWalshVersor`) | Layer Ablation & Relational Predictors |
 | :---: | :---: |
@@ -64,9 +64,9 @@
 
 Additional canonical figures from the offline report: [Matched-Byte Compression Regimes (`fig3`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig3_ga_compression_benchmarks.png) and [Internuclear Dynamics & `CauchyManifoldPoint64` Resonances (`fig5`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig5_internuclear_dynamics.png).
 
-### Unreleased on `main` (Post-`v0.2.5`)
+### What's New in `v0.2.6` (Local Release Prep)
 
-Not yet published to `crates.io` or `PyPI`. See [explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md](https://github.com/versorc/versorc-math/blob/main/explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md) for verified silicon benchmarks and the two-horizon roadmap:
+Prepared locally on `main` (pending `git push`, tag `v0.2.6`, `crates.io`, and PyPI publication). Full version history across `v0.1.0`–`v0.2.6` lives in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md); silicon evidence and the two-horizon roadmap live in [explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md](https://github.com/versorc/versorc-math/blob/main/explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md):
 
 | Capability | Rust / Python API | Verified Highlight |
 | :--- | :--- | :--- |
@@ -74,7 +74,7 @@ Not yet published to `crates.io` or `PyPI`. See [explanations/11_two_horizon_roa
 | **Coverage-Guarded Affine Ridge Aligner** | `latent_geometry::affine_ridge_align` | Centered `f64` Cholesky Ridge (`W, b`) with Mahalanobis² coverage audit and automatic fallback to `orthogonal_procrustes` (`ood_coverage_exceeded` / `ill_conditioned`) |
 | **Deployable Spectral Fields & Geometry Gate** | `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` | Truncated Walsh-Hadamard / 2D DCT-II compressors with linear, polar (antiparallel-safe), and Poincaré geodesic interpolation gated by `delta_rel < 0.25` |
 | **Exact `VrcQuire64` Isometry Error** | `latent_geometry::pairwise_isometry_error_exact`, `_with_base_exp` | Auto-scaled 448-bit Frobenius distance distortion `||D_orig - D_desp||_F / ||D_orig||_F` with checked `meta` flags |
-| **Slang AOT Kernel #15 (`spectral_align_batch`)** | `dispatch_spectral_align_batch` (`*_device`) | `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, and `isometry_partials` across CPU / Vulkan / CUDA (`9/9` GPU universal parity tests) |
+| `spectral_align_batch` (`op_code 0..=3`) | `dispatch_spectral_align_batch` (`*_device`) | `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, and `isometry_partials` across CPU / Vulkan / CUDA (`linear`/`polar` interpolation on GPU; `poincare_geodesic` is CPU-only) |
 | **`E8-DP4A` AVX2+FMA+F16C + Symmetric 2-Bit** | `quantization::e8_dp4a::matvec_e8_prepared_avx2_fma_f16c` | **`4.35×` CPU speedup** on `7168×2048` (`5.3555 → 1.2325 ms`, `10.0 GB/s`); removed single-coset `D_8 + 1/2` parity restriction (`{-3,-1,+1,+3}` zero-LUT DP4A, **`-6.55%` MSE** and **`-0.074 KL`** across 20 stacked Granite-1B layers) |
 
 ### Foundation Architecture Summary (`v0.2.1` - `v0.2.5`, Technical Text Reference)
@@ -426,7 +426,7 @@ Quick PyPI CLI entry points (all built into `versorc-math` with zero mandatory d
 
 | Target Ecosystem | Integration Path | Key Primitive / ABI |
 | :--- | :--- | :--- |
-| **Rust Crates & Engines** | `versorc-math = "0.2.5"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `PoincarePoint64`, `BcsrBlockMatrix`, `stat_manifold`, `manifold_grid`, `latent_geometry`) |
+| **Rust Crates & Engines** | `versorc-math = "0.2.6"` in `Cargo.toml` | `use versorc_math::prelude::*;` (`VrcLine64`, `VrcRotor3DBatch8`, `Cl3`, `Cl3Rotor`, `PgaMotor`, `CgaSphere64`, `PoincarePoint`, `PoincarePoint64`, `BcsrBlockMatrix`, `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field`) |
 | **C / C++ / Simulators** | Shared/static library (`cdylib` / `staticlib`) + `cbindgen` | `VrcLine64`, `VrcRotor3DBatch8`, `VrcVec3Batch8` are `#[repr(C)]` (`align(64)`) for zero-copy FFI |
 | **Python / NumPy / PyTorch** | Native wheel via `pip install versorc-math` (PyO3 + Maturin) | Zero-copy PEP 3118 `VersorBufferF32` compatible with `numpy.asarray(...)` |
 | **Universal GPU Pipelines** | `features = ["gpu-universal"]` (or `"cuda"` / `"vulkan"`) | Single-source `.slang` AOT (`SPIR-V` + `PTX` + NVRTC fallback) with `UniversalComputeContext` & `SmartCudaBuffer` |
@@ -499,7 +499,16 @@ Embedded kernels:
 - `ga_cl3_batch`, `cl2_batch`, `poincare_mobius_batch`: Batched $\mathcal{Cl}(3,0)$ (`0..=12`), planar $\mathcal{Cl}(2,0)$ (`0..=4`), and Poincaré ball Möbius / geodesic ops (`0..=5`).
 - `quat_batch`, `sta_batch`, `quant_lattice_batch`: Batched Quaternion/DualQuaternion transforms, Spacetime Algebra $\mathcal{Cl}(1,3)$ Minkowski intervals & Dirac bilinear covariants, Conway–Sloane $E_8$/$D_8$ lattice projections, and 8-pt FWHT.
 - `rope`, `silu_mul`, `rmsnorm`, `vec_add`: Transformer primitive kernels.
-- `manifold_grid_batch`, `stat_latent_batch`, `spectral_align_batch`: NaN-masked 2D curvature / pullback / spectral conditioning (`0..=2`), Gaussian & Cauchy Fisher-Rao pairs (`0..=1`), pairwise Euclidean L2 matrices (`2`), and deployable Walsh/DCT spectral fields + Procrustes apply + isometry partials (`0..=3`).
+- `manifold_grid_batch`, `stat_latent_batch`, `spectral_align_batch`: NaN-masked 2D curvature / pullback / spectral conditioning (`0..=2`), Gaussian & Cauchy Fisher-Rao pairs (`0..=1`), pairwise Euclidean L2 matrices (`2`), and deployable Walsh/DCT spectral fields (`linear`/`polar` modes only on GPU) + Procrustes apply + isometry partials (`0..=3`).
+
+### Execution Backend Boundary: GPU (`Slang AOT` Vulkan + CUDA) vs. CPU-Only
+
+Not every Rust/Python primitive has a Slang/CUDA shader. The table below states the exact current backend split:
+
+| Execution Scope | Modules / Functions |
+| :--- | :--- |
+| **GPU (`Vulkan SPIR-V` + `CUDA PTX/NVRTC`) + CPU Fallback (`15` Slang AOT kernels)** | `vec_add`, `silu_mul`, `rope`, `rmsnorm`, `pga_transform`, `cga_transform`, `ga_cl3_batch` (`0..=12`), `cl2_batch` (`0..=4`), `poincare_mobius_batch` (`0..=5`), `quat_batch` (`0..=2`), `sta_batch`, `quant_lattice_batch` (`project_to_e8`, `project_to_d8`, `fwht8`), `manifold_grid_batch` (`curvature_kh`, `pullback_2d`, `pullback_spectral`), `stat_latent_batch` (`fisher_rao_gaussian_pair`, `fisher_rao_cauchy_pair`, `pairwise_l2`), `spectral_align_batch` (`walsh_deploy`, `dct2_deploy`, `procrustes_apply`, `isometry_partials`; `linear`/`polar` only) |
+| **CPU-Only (`f64`/`f32` / SIMD AVX2)** | Alignment solvers (`orthogonal_procrustes`, `orthogonal_procrustes_from_cross_cov`, `.to_householder_chain()`, `affine_ridge_align`), `poincare_geodesic` interpolation in `spectral_field`, exact `VrcQuire64` reductions (`pairwise_isometry_error_exact`, `dot_f32_exact_checked`, `sum_f64_exact_checked`, `exact_moments_auto_scaled`), `sp2` BCSR purification, 0D TDA (`persistence_0d_*`, `betti0_curve_1d`), spectral/intrinsic diagnostics (`effective_rank_*`, `fast_spectral_ranks`, `linear_cka_unbiased`, `bures_wasserstein_distance_sq`, `intrinsic_dim_twonn`, `gromov_delta_hyperbolicity`, `analyze_layer_attractors`, `rate_distortion_profile`), `karcher_mean_with_report`, `DyadicWalshVersor`, `eisenstein` (`A3`), `turboquant`, `clifford_3bit*`, `clifford_4bit_dp4a`, and `e8_dp4a` (4-row AVX2+FMA+F16C on CPU) |
 
 ### Measured CPU vs. GPU vs. Industrial Reference (`numpy.float64`, v0.2.2)
 
@@ -620,12 +629,12 @@ Maintainer contact: `zeph.systems@proton.me`
 If you utilize `versorc-math` in your research, academic publications, or open-source software, please cite:
 
 ```bibtex
-@software{versorc_math_2026,
+@software{versorc_math_2027,
   author       = {{The VersorC Project Contributors}},
   title        = {versorc-math: Clifford Geometric Algebra, Statistical Manifolds, and Slang AOT Versor Engine},
-  year         = 2026,
+  year         = 2027,
   publisher    = {Zenodo},
-  version      = {0.2.5},
+  version      = {0.2.6},
   doi          = {10.5281/zenodo.24153329},
   url          = {https://github.com/versorc/versorc-math}
 }

@@ -93,12 +93,21 @@ matvec_clifford_3bit_auto(
 
 ---
 
-## 5. `E8-DP4A` 4-Row AVX2 + FMA + F16C Kernel (`fa0d871`)
+## 5. `E8-DP4A` 4-Row AVX2 + FMA + F16C Kernel (`fa0d871` + `bec1a81`)
 
-Commit `fa0d871` added vectorized CPU kernels (`dot_e8_group64_avx2`, `dot_row_e8_prepared_avx2`, and 4-row register-blocked `matvec_e8_prepared_avx2_fma_f16c`) in [`src/quantization/e8_dp4a.rs`](../src/quantization/e8_dp4a.rs) using `_mm256_maddubs_epi16` on unsigned 2-bit codes $u \in \{0, 1, 2, 3\}$ with `3 * (q8_sum_x8 >> 3)` bias subtraction, `vcvtph2ps`, and software prefetching at 4 pairs.
+Commit `fa0d871` added vectorized CPU kernels (`dot_e8_group64_avx2`, `dot_row_e8_prepared_avx2`, and 4-row register-blocked `matvec_e8_prepared_avx2_fma_f16c`) in [`src/quantization/e8_dp4a.rs`](../src/quantization/e8_dp4a.rs) using `_mm256_maddubs_epi16` on unsigned 2-bit codes $u \in \{0, 1, 2, 3\}$ with `3 * (q8_sum_x8 >> 3)` bias subtraction, `vcvtph2ps`, and software prefetching at 4 pairs. Commit `bec1a81` subsequently removed the single-coset `D_8 + 1/2` even-sum parity restriction in `project_to_d8_box`, retaining the identical 36-byte wire format and `{-3, -1, +1, +3}` zero-LUT DP4A unpacking.
 
 - **Measured CPU Tier-2 gain** (`7168 × 2048` SwiGLU expert, `11.81 MiB` in `E8-DP4A`, persistent 8-thread pool, `AMD Ryzen 7 6800H`):
   - Full `E8-DP4A`: `5.3555 ms` (`2.3 GB/s` scalar) → **`1.2325 ms` (`10.0 GB/s`, `4.35×` speedup)**, overtaking CPU `C4-DP4A` (`1.5457 ms`, `15.1 GB/s`).
   - `LowRank-E8(k=512)`: `2.3894 ms` → **`0.7739 ms` (`3.09×` speedup)**.
 - **Parity:** `test_e8_dp4a_avx2_matches_scalar_reference` passes (`28/28` crate unit tests), and cross-device parity against Vulkan iGPU and CUDA dGPU holds at `max_abs = 2.98e-8` (`Q8PACK max_scale_err = 0.00e0`, `max_i8_diff = 0`).
-- **Release status:** Committed locally on `main @ fa0d871` (pending push and `crates.io` release alongside the short-term single-coset parity audit in [Chapter 11](11_two_horizon_roadmap_and_e8_spectral_findings.md)).
+- **Release status:** Included in the local `v0.2.6` release preparation on `main` (pending `git push` and tag; see [Chapter 11](11_two_horizon_roadmap_and_e8_spectral_findings.md) and [`CHANGELOG.md`](../CHANGELOG.md)).
+
+---
+
+## 6. Slang AOT GPU Kernel Scope (`15` Kernels) vs. CPU-Only Modules
+
+All **15** single-source Slang kernels in [`shaders/slang/`](../shaders/slang/) compile ahead-of-time to Vulkan SPIR-V 1.3 (`shaders/*.spv`), CUDA PTX (`shaders/ptx/*.ptx`), and NVRTC fallback bodies (`shaders/ptx/*.kernel.cu`):
+
+- **GPU-accelerated (`15` kernels):** `vec_add`, `silu_mul`, `rope`, `rmsnorm`, `pga_transform`, `cga_transform`, `ga_cl3_batch`, `cl2_batch`, `poincare_mobius_batch`, `quat_batch`, `sta_batch`, `quant_lattice_batch` (`project_to_e8`, `project_to_d8`, `fwht8`), `manifold_grid_batch` (`curvature_kh`, `pullback_2d`, `pullback_spectral`), `stat_latent_batch` (`fisher_rao_gaussian_pair`, `fisher_rao_cauchy_pair`, `pairwise_l2`), and `spectral_align_batch` (`op_code 0..=3`: `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, `isometry_partials`).
+- **CPU-only boundaries:** `spectral_align_batch.slang` implements `interp_mode = 0` (`linear`) and `1` (`polar`) only (`poincare_geodesic` remains CPU-only). Alignment solvers (`orthogonal_procrustes`, `affine_ridge_align`, `.to_householder_chain()`), exact `VrcQuire64` reductions, `sp2` BCSR purification, 0D persistent homology / `betti0_curve_1d`, `effective_rank_*` / `linear_cka_unbiased` / `bures_wasserstein_distance_sq` / `intrinsic_dim_twonn` / `gromov_delta_hyperbolicity` / `analyze_layer_attractors`, `DyadicWalshVersor`, `eisenstein` (`A3`), `turboquant`, `clifford_3bit*`, `clifford_4bit_dp4a`, and `e8_dp4a` run on CPU in `versorc-math`.

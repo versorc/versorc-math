@@ -255,16 +255,16 @@ pub mod cuda {
         CgaTransformPushConstants, Cl2BatchPushConstants, GaCl3BatchPushConstants,
         ManifoldGridBatchPushConstants, PgaTransformPushConstants, PoincareBatchPushConstants,
         QuantLatticeBatchPushConstants, QuatBatchPushConstants, RmsNormPushConstants,
-        RopePushConstants, SiluMulPushConstants, StaBatchPushConstants,
-        StatLatentBatchPushConstants, SpectralAlignBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU,
-        CGA_TRANSFORM_PTX, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, GA_CL3_BATCH_CUDA_CU,
-        GA_CL3_BATCH_PTX, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
-        PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, POINCARE_MOBIUS_BATCH_CUDA_CU,
-        POINCARE_MOBIUS_BATCH_PTX, QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX,
-        QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, RMSNORM_CUDA_CU, RMSNORM_PTX, ROPE_CUDA_CU, ROPE_PTX,
-        SILU_MUL_CUDA_CU, SILU_MUL_PTX, SLANG_CUDA_PRELUDE_CUH, STAT_LATENT_BATCH_CUDA_CU,
-        STAT_LATENT_BATCH_PTX, SPECTRAL_ALIGN_BATCH_CUDA_CU, SPECTRAL_ALIGN_BATCH_PTX,
-        STA_BATCH_CUDA_CU, STA_BATCH_PTX, VEC_ADD_CUDA_CU, VEC_ADD_PTX,
+        RopePushConstants, SiluMulPushConstants, SpectralAlignBatchPushConstants,
+        StaBatchPushConstants, StatLatentBatchPushConstants, VecAddPushConstants,
+        CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX,
+        GA_CL3_BATCH_CUDA_CU, GA_CL3_BATCH_PTX, MANIFOLD_GRID_BATCH_CUDA_CU,
+        MANIFOLD_GRID_BATCH_PTX, PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX,
+        POINCARE_MOBIUS_BATCH_CUDA_CU, POINCARE_MOBIUS_BATCH_PTX, QUANT_LATTICE_BATCH_CUDA_CU,
+        QUANT_LATTICE_BATCH_PTX, QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, RMSNORM_CUDA_CU, RMSNORM_PTX,
+        ROPE_CUDA_CU, ROPE_PTX, SILU_MUL_CUDA_CU, SILU_MUL_PTX, SLANG_CUDA_PRELUDE_CUH,
+        SPECTRAL_ALIGN_BATCH_CUDA_CU, SPECTRAL_ALIGN_BATCH_PTX, STAT_LATENT_BATCH_CUDA_CU,
+        STAT_LATENT_BATCH_PTX, STA_BATCH_CUDA_CU, STA_BATCH_PTX, VEC_ADD_CUDA_CU, VEC_ADD_PTX,
     };
     use crate::pga::PgaMotor;
     pub use cudarc::cublas::sys::cublasOperation_t;
@@ -2255,13 +2255,21 @@ pub mod cuda {
                     if interp_mode > 1 || !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
                         return Err("Invalid walsh_deploy alpha or interp_mode".to_string());
                     }
-                    let (rows, dim, k, blk) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
-                    if blk < 2 || !blk.is_power_of_two() || !dim.is_multiple_of(blk) || k == 0 || k > dim {
+                    let (rows, dim, k, blk) =
+                        (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                    if blk < 2
+                        || !blk.is_power_of_two()
+                        || !dim.is_multiple_of(blk)
+                        || k == 0
+                        || k > dim
+                    {
                         return Err("Invalid walsh_deploy block_size or top_k".to_string());
                     }
                     let rk = rows.checked_mul(k).ok_or("size overflow")?;
                     let need_a = k.checked_add(rk).ok_or("size overflow")?;
-                    let need_b = rk.checked_add(if (flags & 1) != 0 { dim } else { 0 }).ok_or("size overflow")?;
+                    let need_b = rk
+                        .checked_add(if (flags & 1) != 0 { dim } else { 0 })
+                        .ok_or("size overflow")?;
                     let out_n = rows.checked_mul(dim).ok_or("size overflow")?;
                     if a.len() < need_a || b.len() < need_b || out.len() < out_n {
                         return Err("SmartCudaBuffer too small for walsh_deploy".to_string());
@@ -2272,7 +2280,8 @@ pub mod cuda {
                     if interp_mode > 1 || !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
                         return Err("Invalid dct2_deploy alpha or interp_mode".to_string());
                     }
-                    let (rows, cols, mr, mc) = (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
+                    let (rows, cols, mr, mc) =
+                        (n_a as usize, n_b as usize, param0 as usize, param1 as usize);
                     if rows < 2 || cols < 2 || mr == 0 || mc == 0 || mr > rows || mc > cols {
                         return Err("Invalid dct2_deploy dimensions".to_string());
                     }
@@ -2301,12 +2310,18 @@ pub mod cuda {
                     }
                     len
                 }
-                _ => return Err(format!("Invalid spectral_align_batch op_code {} (expected 0..=3)", op_code)),
+                _ => {
+                    return Err(format!(
+                        "Invalid spectral_align_batch op_code {} (expected 0..=3)",
+                        op_code
+                    ))
+                }
             };
             if work_items == 0 {
                 return Ok(());
             }
-            let wi_u32 = u32::try_from(work_items).map_err(|_| "work_items exceed u32".to_string())?;
+            let wi_u32 =
+                u32::try_from(work_items).map_err(|_| "work_items exceed u32".to_string())?;
             let func = self.load_slang_kernel(SlangKernelId::SpectralAlignBatch)?;
             let pc = SpectralAlignBatchPushConstants::new(
                 n_a,
@@ -2348,7 +2363,17 @@ pub mod cuda {
             out: &mut [f32],
         ) -> Result<(), String> {
             let work_items = crate::gpu::common::validate_spectral_align_batch(
-                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+                a,
+                b,
+                n_a,
+                n_b,
+                param0,
+                param1,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+                out,
             )?;
             if work_items == 0 {
                 return Ok(());
@@ -2960,14 +2985,44 @@ impl UniversalComputeContext {
         match self {
             #[cfg(feature = "cuda")]
             Self::Cuda(rt) => rt.dispatch_spectral_align_batch_into(
-                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+                a,
+                b,
+                n_a,
+                n_b,
+                param0,
+                param1,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+                out,
             ),
             #[cfg(feature = "vulkan")]
             Self::Vulkan(vk, _) => vk.dispatch_spectral_align_batch_into(
-                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+                a,
+                b,
+                n_a,
+                n_b,
+                param0,
+                param1,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+                out,
             ),
             Self::CpuFallback(_) => crate::gpu::common::cpu_spectral_align_batch_into(
-                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+                a,
+                b,
+                n_a,
+                n_b,
+                param0,
+                param1,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+                out,
             ),
         }
     }
@@ -2989,13 +3044,33 @@ impl UniversalComputeContext {
         let n_out = match op_code {
             0 => n_a.checked_mul(n_b).ok_or("walsh_deploy size overflow")?,
             1 => n_a.checked_mul(n_b).ok_or("dct2_deploy size overflow")?,
-            2 => n_a.checked_mul(param0).ok_or("procrustes_apply size overflow")?,
-            3 => n_a.div_ceil(64).checked_mul(2).ok_or("isometry_partials size overflow")?,
-            _ => return Err(format!("Invalid spectral_align_batch op_code {} (expected 0..=3)", op_code)),
+            2 => n_a
+                .checked_mul(param0)
+                .ok_or("procrustes_apply size overflow")?,
+            3 => n_a
+                .div_ceil(64)
+                .checked_mul(2)
+                .ok_or("isometry_partials size overflow")?,
+            _ => {
+                return Err(format!(
+                    "Invalid spectral_align_batch op_code {} (expected 0..=3)",
+                    op_code
+                ))
+            }
         };
         let mut out = vec![0.0f32; n_out];
         self.dispatch_spectral_align_batch_into(
-            a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, &mut out,
+            a,
+            b,
+            n_a,
+            n_b,
+            param0,
+            param1,
+            alpha,
+            op_code,
+            interp_mode,
+            flags,
+            &mut out,
         )?;
         Ok(out)
     }

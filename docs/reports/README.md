@@ -4,6 +4,8 @@ This directory contains self-contained HTML reports produced with `versorc-math`
 
 ## Contents
 
+> **Snapshot Note:** `versorc_math_canonical_report.html` and `fig1`..`fig7` capture the archived `v0.2.5` (14-kernel) benchmark baseline. `v0.2.6` additions (Slang AOT kernel #15 `spectral_align_batch`, `affine_ridge_align`, and symmetric 2-bit / AVX2 `E8-DP4A`) are documented in [`CHANGELOG.md`](../../CHANGELOG.md) and [`explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md`](../../explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md).
+
 - [`versorc_math_canonical_report.html`](versorc_math_canonical_report.html) (`v0.2.5`, offline HTML with embedded figures `fig1`..`fig7`):
   1. Problem statement, `versorc_math.workflows` entry points, and verification matrix
   2. Orthogonal preconditioning & normalization (`DyadicWalshVersor`, `hd1`/`hd2`/`hd3`/`hd3_perm`)
