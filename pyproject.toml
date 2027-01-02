@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "versorc-math"
-version = "0.2.5"
+version = "0.2.6"
 description = "Clifford GA, 64-byte DOP kernels, statistical manifolds, 0D grid topology, O(N) SP2, spectral alignment, CLI workflows, and 15 CUDA/Vulkan Slang AOT kernels"
 readme = "README_PYPI.md"
 authors = [{ name = "The VersorC Project Contributors", email = "zeph.systems@proton.me" }]

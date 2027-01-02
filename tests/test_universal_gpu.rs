@@ -722,7 +722,7 @@ fn test_cuda_slang_aot_all_14_kernels_and_nvrtc_fallback() {
         assert!((out_gpu[i] - expected).abs() < 1e-5);
     }
 
-    // Verify NVRTC fallback path compiles all 14 Slang CUDA bodies cleanly if libnvrtc is present
+    // Verify NVRTC fallback path compiles all 15 Slang CUDA bodies cleanly if libnvrtc is present
     if is_nvrtc_available() {
         for kernel in [
             SlangKernelId::PgaTransform,
@@ -739,11 +739,12 @@ fn test_cuda_slang_aot_all_14_kernels_and_nvrtc_fallback() {
             SlangKernelId::QuantLatticeBatch,
             SlangKernelId::ManifoldGridBatch,
             SlangKernelId::StatLatentBatch,
+            SlangKernelId::SpectralAlignBatch,
         ] {
             rt.compile_slang_rtc_kernel(kernel)
                 .unwrap_or_else(|e| panic!("NVRTC fallback failed for {:?}: {}", kernel, e));
         }
-        println!("NVRTC fallback compiled all 14 Slang CUDA kernels cleanly.");
+        println!("NVRTC fallback compiled all 15 Slang CUDA kernels cleanly.");
     } else {
         println!(
             "[INFO] libnvrtc not in default loader search path; skipping NVRTC fallback compile."

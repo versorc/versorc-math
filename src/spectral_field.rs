@@ -298,11 +298,7 @@ pub(crate) fn interpolate_coeffs_into(
             let zb: Vec<f64> = b.iter().map(|&v| v / scale).collect();
             let pa = PoincarePoint64::new(za);
             let pb = PoincarePoint64::new(zb);
-            let tangent: Vec<f64> = pa
-                .log_map(&pb)
-                .into_iter()
-                .map(|v| v * alpha)
-                .collect();
+            let tangent: Vec<f64> = pa.log_map(&pb).into_iter().map(|v| v * alpha).collect();
             let pm = pa.exp_map(&tangent);
             for i in 0..out.len() {
                 out[i] = pm.coords[i] * scale;
@@ -493,7 +489,12 @@ impl WalshSpectralField64 {
 
     /// Evaluates a single entry `F_theta((row, col), alpha)` on demand in `O(K)` time
     /// without materializing the full `[rows, dim]` matrix.
-    pub fn eval_point(&self, row: usize, col: usize, alpha: f64) -> Result<f64, SpectralFieldError> {
+    pub fn eval_point(
+        &self,
+        row: usize,
+        col: usize,
+        alpha: f64,
+    ) -> Result<f64, SpectralFieldError> {
         validate_alpha(alpha)?;
         if row >= self.rows || col >= self.dim {
             return Err(SpectralFieldError::OutOfBounds);

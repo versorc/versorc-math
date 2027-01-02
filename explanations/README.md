@@ -75,7 +75,7 @@ versorc-math/
 │   │   ├── clifford_3bit.rs     # Cache-line aligned 3-bit Lloyd-Max (4.00 bpw)
 │   │   ├── clifford_3bit_g64.rs # Group-64 bit-planar 3-bit codec (3.25 bpw)
 │   │   ├── clifford_4bit_dp4a.rs # Symmetric INT4 DP4A codec (4.25 bpw) + PreparedClifford4Input
-│   │   ├── e8_dp4a.rs           # Shifted D8+1/2 DP4A codec (2.25 bpw) + 4-row AVX2/FMA/F16C kernel (coset audit in Ch. 11)
+│   │   ├── e8_dp4a.rs           # Symmetric 2-bit E8-DP4A codec (2.25 bpw) + 4-row AVX2/FMA/F16C kernel (Ch. 11)
 │   │   └── turboquant.rs        # TurboQuantBlock32/64 (4.50 bpw) & KvQ8Block64 (8.50 bpw)
 │   ├── sp2/
 │   │   ├── mod.rs           # Reexports for O(N) block-sparse Niklasson SP2
@@ -83,7 +83,7 @@ versorc-math/
 │   │   └── sp2.rs           # Gershgorin spectral rescaling & dynamic norm-pruning SP2
 │   ├── stat_manifold.rs     # Fisher-Rao Gaussian/Cauchy/Exponential/Diag manifolds & Quire moments
 │   ├── manifold_grid.rs     # NaN-masked 2D discrete derivatives, curvature, pullback metric & basins
-│   ├── latent_geometry.rs   # Spectral rank (Jacobi/RSVD), unbiased CKA, BW, TwoNN, attractors, Procrustes & Quire isometry
+│   ├── latent_geometry.rs   # Spectral rank (Jacobi/RSVD), unbiased CKA, BW, TwoNN, attractors, Procrustes, Affine Ridge & Quire isometry
 │   ├── spectral_field.rs    # WalshSpectralField64, DctSpectralField2D & select_interp_mode (delta_rel < 0.25)
 │   ├── reduction/
 │   │   ├── mod.rs
@@ -97,14 +97,15 @@ versorc-math/
 │   └── audit/               # Optional 256-bit oracle, Cl3Rotor, Poincare & GPU audit suite
 ├── shaders/                 # 16 Slang sources (incl. versorc_ga.slang + spectral_align_batch.slang), SPIR-V 1.3 & CUDA PTX/NVRTC
 ├── benches/                 # Criterion & hardware benchmarks (7 suites: CPU, Vulkan, SP2 scaling)
-└── tests/                   # Integration test battery (35 ground-truth, GPU & regression suites)
+└── tests/                   # Integration test battery (40 ground-truth, GPU & regression suites)
 ```
 
 ---
 
-## 4. Reports & Archived Architecture Diagrams
+## 4. Changelog, Reports & Archived Architecture Diagrams
 
-- **`v0.2.5` Canonical Offline Report (Figures 1-7, Audits & GPU Benchmarks):** [`docs/reports/versorc_math_canonical_report.html`](../docs/reports/versorc_math_canonical_report.html) ([README](../docs/reports/README.md))
+- **Release History (`v0.1.0`–`v0.2.6` local prep):** [`CHANGELOG.md`](../CHANGELOG.md)
+- **`v0.2.5` Canonical Offline Report (archived 14-kernel snapshot, Figures 1-7, Audits & GPU Benchmarks):** [`docs/reports/versorc_math_canonical_report.html`](../docs/reports/versorc_math_canonical_report.html) ([README](../docs/reports/README.md))
 - **`v0.2.5` Plot Gallery (`fig1`..`fig7`):** [`examples/plots/v0_2_5/`](../examples/plots/v0_2_5/)
 - **Archived `v0.2.1` Overview Diagrams:**
   - [07_v0_2_1_math_milestones.png](../examples/plots/07_v0_2_1_math_milestones.png)

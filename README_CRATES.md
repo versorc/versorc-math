@@ -30,7 +30,7 @@
 
 **Pure-Rust geometric algebra, exact reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and opt-in GPU compute — with zero required runtime dependencies.** Embed `Cl(p,q,r)`, 64-byte DOP kernels (`VrcLine64` / `VrcBlock64` / `VrcQuire64`), `O(N)` BCSR SP2, `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field`, and 15 Slang AOT shaders (`Vulkan SPIR-V 1.3`, `CUDA PTX/NVRTC`, `CPU SIMD`) directly into Rust systems.
 
-| Built Today (`v0.2.5`) | Entry Modules | Practical Problem Solved |
+| Built Today (`v0.2.6` local prep) | Entry Modules | Practical Problem Solved |
 | :--- | :--- | :--- |
 | **Geometric & DOP Kernels** | `Cl3`, `PgaMotor`, `CgaSphere64`, `Cl3Rotor`, `VrcLine64`, `VrcQuire64` | Cache-line aligned rotations, inversions, and cancellation-free 448-bit reductions |
 | **Quantum Chemistry & Quantization** | `sp2`, `E8Dp4aPair128`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `DyadicWalshVersor` | `O(N)` gapped spectral purification and low-bit outlier-smeared representations |
@@ -68,7 +68,7 @@ Full offline HTML report (`fig1`..`fig7`, audits, and all GPU tables): [docs/rep
 
 ```toml
 [dependencies]
-versorc-math = "0.2.5"
+versorc-math = "0.2.6"
 ```
 
 | Feature | Optional Crates | Capability |
@@ -89,16 +89,19 @@ versorc-math = "0.2.5"
 | `stat_manifold` | `exact_moments_auto_scaled`, `GaussianManifoldPoint64`, `FisherTrajectory64`, `CauchyManifoldPoint64`, `ExponentialManifold1D`, `DiagGaussianManifold64`, `product_manifold_distance` | Exact power-of-two prescaled `VrcQuire64` moments, Fisher-Rao distances on `H^2` (`sqrt(2) * d_{B^2}` for Gaussians, `1/sqrt(2) * d_{B^2}` for Cauchy), disjoint changepoints, checked boundary constructors |
 | `manifold_grid` | `ManifoldGrid2D`, `pullback_metric_2d`, `betti0_curve_1d`, `persistence_0d_sublevel/superlevel`, `condition_numbers`, `regularized_inverse`, `FlowTermination`, `GridDerivatives2D` | NaN-masked finite differences with `is_interior_stencil`, Monge-patch `K` / `H`, induced metric `g_ij = d_i x . d_j x`, spectral conditioning `cond(g)` & ridge inverse, Elder-rule 0D persistence (4/8-conn), 1D Betti-0 curves, steepest-descent paths with explicit termination status, 8-neighbor basins |
 | `latent_geometry` | `effective_rank_from_activations`, `fast_spectral_ranks`, `linear_cka_unbiased`, `bures_wasserstein_distance_sq`, `rate_distortion_profile`, `intrinsic_dim_twonn`, `analyze_layer_attractors`, `gromov_delta_hyperbolicity` | Scale-invariant covariance effective rank (exact Jacobi `min(N, D) <= 256`, Randomized SVD above), unbiased `HSIC_1` CKA, PSD-checked Bures-Wasserstein, GA codec rate-distortion curves, TwoNN with duplicate filtering, 6 layer attractor invariants |
-| `gpu` (Slang AOT) | `dispatch_manifold_grid_batch`, `dispatch_stat_latent_batch`, `dispatch_spectral_align_batch` (plus `*_device` persistent VRAM ops) | Single-source Slang AOT kernels (`15` total): 2D curvature/pullback/spectral conditioning, Fisher-Rao + pairwise L2, and deployable spectral fields / Procrustes / isometry partials |
-
-### Unreleased on `main` (Post-`v0.2.5`)
-
-- `latent_geometry::{orthogonal_procrustes, orthogonal_procrustes_from_cross_cov}` (`O(d)` / `SO(d)` / rectangular Jacobi SVD + `.to_householder_chain()`).
-- `latent_geometry::affine_ridge_align` (centered `f64` Cholesky Ridge aligner with Mahalanobis² coverage guard and automatic `orthogonal_procrustes` fallback).
-- `latent_geometry::{pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp}` (448-bit `VrcQuire64` Frobenius distortion with checked `meta` flags).
-- `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` (truncated deployable fields with `delta_rel < 0.25` geometry gate and antiparallel safeguard).
-- `quantization::e8_dp4a`: 4-row AVX2+FMA+F16C `matvec_e8_prepared_avx2_fma_f16c` (`4.35×` CPU speedup on `7168×2048`) and unconstrained symmetric 2-bit `{-3, -1, +1, +3}` quantization (`-6.55%` MSE vs prior single-coset `D_8 + 1/2`).
+| `gpu` (Slang AOT) | `dispatch_manifold_grid_batch`, `dispatch_stat_latent_batch`, `dispatch_spectral_align_batch` (plus `*_device` persistent VRAM ops) | Single-source Slang AOT kernels (`15` total): 2D curvature/pullback/spectral conditioning, Fisher-Rao + pairwise L2, and deployable spectral fields (`linear`/`polar` only on GPU) / Procrustes apply / isometry partials |
 | `VrcQuire64` & `PoincarePoint64` | `dot_f32_exact_checked`, `sum_f64_exact_checked`, `exp_map`, `log_map`, `geodesic_arc`, `karcher_mean_with_report` | Non-silent `(f64, u8)` Quire status reporting and arbitrary-base-point Riemannian exp/log maps with Karcher convergence diagnostics |
+
+## What Is New in `v0.2.6` (Local Release Prep)
+
+Prepared locally on `main` (pending `git push` and tag `v0.2.6`; full iteration record in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md)). Note that the HTML report and `fig7` above remain the archived `v0.2.5` (14-kernel) snapshot.
+
+- `latent_geometry::{orthogonal_procrustes, orthogonal_procrustes_from_cross_cov}` (`O(d)` / `SO(d)` / rectangular Jacobi SVD + `.to_householder_chain()`, CPU-only solver; matrix application runs on GPU via `procrustes_apply`).
+- `latent_geometry::affine_ridge_align` (centered `f64` Cholesky Ridge aligner with Mahalanobis^2 coverage guard and automatic `orthogonal_procrustes` fallback; CPU-only).
+- `latent_geometry::{pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp}` (448-bit `VrcQuire64` Frobenius distortion with checked `meta` flags; GPU computes `isometry_partials` only).
+- `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` (truncated deployable fields with `delta_rel < 0.25` geometry gate and antiparallel safeguard; GPU supports `linear`/`polar`, CPU supports `poincare_geodesic`).
+- `gpu`: Slang AOT kernel #15 (`spectral_align_batch`: `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, `isometry_partials`) compiled to SPIR-V, CUDA PTX, and NVRTC fallback.
+- `quantization::e8_dp4a`: 4-row AVX2+FMA+F16C `matvec_e8_prepared_avx2_fma_f16c` (`4.35x` CPU speedup on `7168x2048`) and symmetric 2-bit `{-3, -1, +1, +3}` quantization (`-6.55%` MSE vs prior single-coset `D_8 + 1/2`; CPU-only in this crate).
 
 ## Quickstart Recipes
 

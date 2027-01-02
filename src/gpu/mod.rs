@@ -10,19 +10,19 @@ pub use shaders::{
     CgaTransformPushConstants, Cl2BatchPushConstants, GaCl3BatchPushConstants,
     ManifoldGridBatchPushConstants, PgaTransformPushConstants, PoincareBatchPushConstants,
     QuantLatticeBatchPushConstants, QuatBatchPushConstants, RmsNormPushConstants,
-    RopePushConstants, SiluMulPushConstants, SpectralAlignBatchPushConstants, StaBatchPushConstants,
-    StatLatentBatchPushConstants, VecAddPushConstants, CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX,
-    CGA_TRANSFORM_SPV, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX, CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU,
-    GA_CL3_BATCH_PTX, GA_CL3_BATCH_SPV, MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX,
-    MANIFOLD_GRID_BATCH_SPV, PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, PGA_TRANSFORM_SPV,
-    POINCARE_MOBIUS_BATCH_CUDA_CU, POINCARE_MOBIUS_BATCH_PTX, POINCARE_MOBIUS_BATCH_SPV,
-    QUANT_LATTICE_BATCH_CUDA_CU, QUANT_LATTICE_BATCH_PTX, QUANT_LATTICE_BATCH_SPV,
-    QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX, QUAT_BATCH_SPV, RMSNORM_CUDA_CU, RMSNORM_PTX, RMSNORM_SPV,
-    ROPE_CUDA_CU, ROPE_PTX, ROPE_SPV, SILU_MUL_CUDA_CU, SILU_MUL_PTX, SILU_MUL_SPV,
-    SLANG_CUDA_PRELUDE_CUH, SPECTRAL_ALIGN_BATCH_CUDA_CU, SPECTRAL_ALIGN_BATCH_PTX,
-    SPECTRAL_ALIGN_BATCH_SPV, STAT_LATENT_BATCH_CUDA_CU, STAT_LATENT_BATCH_PTX,
-    STAT_LATENT_BATCH_SPV, STA_BATCH_CUDA_CU, STA_BATCH_PTX, STA_BATCH_SPV, VEC_ADD_CUDA_CU,
-    VEC_ADD_PTX, VEC_ADD_SPV,
+    RopePushConstants, SiluMulPushConstants, SpectralAlignBatchPushConstants,
+    StaBatchPushConstants, StatLatentBatchPushConstants, VecAddPushConstants,
+    CGA_TRANSFORM_CUDA_CU, CGA_TRANSFORM_PTX, CGA_TRANSFORM_SPV, CL2_BATCH_CUDA_CU, CL2_BATCH_PTX,
+    CL2_BATCH_SPV, GA_CL3_BATCH_CUDA_CU, GA_CL3_BATCH_PTX, GA_CL3_BATCH_SPV,
+    MANIFOLD_GRID_BATCH_CUDA_CU, MANIFOLD_GRID_BATCH_PTX, MANIFOLD_GRID_BATCH_SPV,
+    PGA_TRANSFORM_CUDA_CU, PGA_TRANSFORM_PTX, PGA_TRANSFORM_SPV, POINCARE_MOBIUS_BATCH_CUDA_CU,
+    POINCARE_MOBIUS_BATCH_PTX, POINCARE_MOBIUS_BATCH_SPV, QUANT_LATTICE_BATCH_CUDA_CU,
+    QUANT_LATTICE_BATCH_PTX, QUANT_LATTICE_BATCH_SPV, QUAT_BATCH_CUDA_CU, QUAT_BATCH_PTX,
+    QUAT_BATCH_SPV, RMSNORM_CUDA_CU, RMSNORM_PTX, RMSNORM_SPV, ROPE_CUDA_CU, ROPE_PTX, ROPE_SPV,
+    SILU_MUL_CUDA_CU, SILU_MUL_PTX, SILU_MUL_SPV, SLANG_CUDA_PRELUDE_CUH,
+    SPECTRAL_ALIGN_BATCH_CUDA_CU, SPECTRAL_ALIGN_BATCH_PTX, SPECTRAL_ALIGN_BATCH_SPV,
+    STAT_LATENT_BATCH_CUDA_CU, STAT_LATENT_BATCH_PTX, STAT_LATENT_BATCH_SPV, STA_BATCH_CUDA_CU,
+    STA_BATCH_PTX, STA_BATCH_SPV, VEC_ADD_CUDA_CU, VEC_ADD_PTX, VEC_ADD_SPV,
 };
 pub use universal::*;
 
@@ -1087,9 +1087,7 @@ pub(crate) mod common {
                     return Ok(0);
                 }
                 if blk < 2 || !blk.is_power_of_two() || !dim.is_multiple_of(blk) {
-                    return Err(format!(
-                        "Invalid Walsh block_size ({blk}) for dim ({dim})"
-                    ));
+                    return Err(format!("Invalid Walsh block_size ({blk}) for dim ({dim})"));
                 }
                 if k == 0 || k > dim {
                     return Err(format!("Invalid top_k ({k}) for dim ({dim})"));
@@ -1182,7 +1180,17 @@ pub(crate) mod common {
         out: &mut [f32],
     ) -> Result<(), String> {
         let work_items = validate_spectral_align_batch(
-            a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+            a,
+            b,
+            n_a,
+            n_b,
+            param0,
+            param1,
+            alpha,
+            op_code,
+            interp_mode,
+            flags,
+            out,
         )?;
         if work_items == 0 {
             return Ok(());
@@ -3760,7 +3768,17 @@ pub mod vulkan {
             out: &mut [f32],
         ) -> Result<(), String> {
             let work_items = crate::gpu::common::validate_spectral_align_batch(
-                a, b, n_a, n_b, param0, param1, alpha, op_code, interp_mode, flags, out,
+                a,
+                b,
+                n_a,
+                n_b,
+                param0,
+                param1,
+                alpha,
+                op_code,
+                interp_mode,
+                flags,
+                out,
             )?;
             if work_items == 0 {
                 return Ok(());

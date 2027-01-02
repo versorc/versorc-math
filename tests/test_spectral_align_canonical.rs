@@ -594,7 +594,10 @@ fn affine_ridge_align_matches_nalgebra_and_triggers_ood_fallback() {
     assert!(fro_diff(&pred, &b) < 0.8);
 
     // 2. Strong OOD shift triggers automatic orthogonal_procrustes fallback
-    let eval_ood: Vec<f64> = rand_mat(24, da, 909).into_iter().map(|v| v * 8.0 + 5.0).collect();
+    let eval_ood: Vec<f64> = rand_mat(24, da, 909)
+        .into_iter()
+        .map(|v| v * 8.0 + 5.0)
+        .collect();
     let res_ood = affine_ridge_align(
         &a,
         &b,

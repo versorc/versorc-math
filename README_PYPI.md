@@ -75,9 +75,9 @@ pip install "versorc-math[interop]"
 
 Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using safe dynamic loading (`libcuda.so` / `libvulkan.so.1`). Missing GPU drivers never panic; `UniversalComputeContext.init("auto")` emits a `UserWarning` and falls back to `CPU-SIMD` (pass `strict=True` to raise `RuntimeError` instead).
 
-## Exported API (`43` Root Symbols in `versorc_math.__all__` on `main`)
+## Exported API (`43` Root Symbols in `versorc_math.__all__`, `v0.2.6` Local Prep)
 
-| Domain | Exported Symbols | Execution Backend (`v0.2.5`) |
+| Domain | Exported Symbols | Execution Backend (`v0.2.6` Prep) |
 | :--- | :--- | :--- |
 | **Euclidean & Planar GA** | `Cl3`, `Cl2` | CPU (`dispatch_cl3_batch`, `dispatch_cl2_batch` on GPU/CPU) |
 | **Projective GA (PGA 3D)** | `PgaMotor`, `PgaPoint`, `PgaPlane`, `PgaLine`, `Quaternion`, `DualQuaternion` | CPU (`dispatch_pga_transform`, `dispatch_quat_batch` on GPU/CPU) |
@@ -85,7 +85,7 @@ Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIM
 | **Spacetime & Hyperbolic** | `StaVector`, `StaSpinor`, `PoincarePoint`, `PoincarePoint64`, `CayleyKleinSpace` | CPU (`dispatch_sta_batch`, `dispatch_poincare_*` on GPU/CPU) |
 | **Quantization, Lattices & DOP** | `DyadicWalshVersor`, `Clifford3BitTensor`, `VrcLine64`, `VrcQuire64`, `get_e8_roots`, `project_to_e8`, `project_to_d8`, `get_lloyd_max_3bit_centroids`, `fwht` | CPU (`dispatch_quant_lattice_batch` for E8/D8/FWHT8 on GPU/CPU) |
 | **Quantum Chemistry & Sparse** | `Cl3Rotor`, `solve_sp2_dense` | CPU (branchless `f64` rotor / parallel BCSR SP2) |
-| **Statistical Manifolds & Workflows** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field` *(unreleased on `main`)*, `workflows`, `VersorBufferF64`, `QuirePrecisionError` | CPU (`f64`/`f32`, strict C-contiguous zero-copy PEP 3118) + `dispatch_spectral_align_batch` on GPU/CPU |
+| **Statistical Manifolds & Workflows** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field`, `workflows`, `VersorBufferF64`, `QuirePrecisionError` | CPU (`f64`/`f32`, strict C-contiguous zero-copy PEP 3118) + GPU batch (`dispatch_stat_latent_batch`, `dispatch_manifold_grid_batch`, `dispatch_spectral_align_batch` for `linear`/`polar` & partials; solvers/TDA/`VrcQuire64`/`poincare_geodesic` are CPU-only) |
 | **Buffers, Viz, Catalog & Audit** | `VersorBufferF32`, `VersorBufferI32`, `DeviceBufferF32`, `ganja`, `catalog`, `audit` | PEP 3118 zero-copy / persistent CUDA & Vulkan VRAM / 76-case audit |
 | **Universal GPU / CPU Dispatch** | `UniversalComputeContext` (alias: `GpuComputeContext`) | **CUDA (PTX/NVRTC) / Vulkan (SPIR-V) / CPU-SIMD** |
 
@@ -301,12 +301,14 @@ versorc-math precondition --distribution dirac --dim 768 --out precond_report.js
 versorc-math audit --backends available
 ```
 
-### Unreleased Additions on `main` (Post-`v0.2.5`)
+### What's New in `v0.2.6` (Local Release Prep)
 
-- `latent_geometry.orthogonal_procrustes` / `orthogonal_procrustes_from_cross_cov` (`O(d)` / `SO(d)` / rectangular Jacobi SVD).
-- `latent_geometry.affine_ridge_align(a, b, lam=1e-2, eval_a=None, max_mahalanobis_ratio=3.0, procrustes_fallback=True)` (centered `f64` Cholesky Ridge with Mahalanobis² OOD coverage guard and automatic Procrustes fallback).
-- `latent_geometry.pairwise_isometry_error_exact` / `_with_base_exp` (448-bit `VrcQuire64` Frobenius distortion).
-- `spectral_field` submodule: `WalshSpectralField64`, `DctSpectralField2D`, `select_interp_mode(delta_rel, threshold=0.25)`, and GPU kernel #15 (`dispatch_spectral_align_batch` / `*_device`).
+Prepared locally on `main` (pending `git push`, tag `v0.2.6`, and PyPI publication). Full version history lives in [CHANGELOG.md](https://github.com/versorc/versorc-math/blob/main/CHANGELOG.md); figures `fig1..fig7` and the offline HTML report above remain the archived `v0.2.5` (14-kernel) snapshot.
+
+- `latent_geometry.orthogonal_procrustes` / `orthogonal_procrustes_from_cross_cov` (`O(d)` / `SO(d)` / rectangular Jacobi SVD; solver on CPU, `procrustes_apply` on GPU/CPU).
+- `latent_geometry.affine_ridge_align(a, b, lam=1e-2, eval_a=None, max_mahalanobis_ratio=3.0, procrustes_fallback=True)` (centered `f64` Cholesky Ridge with Mahalanobis^2 OOD coverage guard and automatic Procrustes fallback; CPU-only).
+- `latent_geometry.pairwise_isometry_error_exact` / `_with_base_exp` (448-bit `VrcQuire64` Frobenius distortion; GPU computes `isometry_partials` only).
+- `spectral_field` submodule: `WalshSpectralField64`, `DctSpectralField2D`, `select_interp_mode(delta_rel, threshold=0.25)`, and GPU kernel #15 (`dispatch_spectral_align_batch` / `*_device`, supporting `linear` and `polar` modes on GPU; `poincare_geodesic` is CPU-only).
 
 ## Common Conventions & Pitfalls
 
