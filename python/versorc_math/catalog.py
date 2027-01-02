@@ -294,9 +294,9 @@ _SECTIONS = {
             (
                 "latent_geometry",
                 "er = vm.latent_geometry.effective_rank_from_activations(x); cka = vm.latent_geometry.linear_cka_unbiased(x, y)",
-                "jacobi_symmetric_eigenpairs, randomized_svd_eigenvalues, fast_spectral_ranks, rate_distortion_profile, bures_wasserstein_distance_sq, intrinsic_dim_twonn, analyze_layer_attractors, gromov_delta_hyperbolicity, orthogonal_procrustes, pairwise_isometry_error_exact",
+                "jacobi_symmetric_eigenpairs, randomized_svd_eigenvalues, fast_spectral_ranks, rate_distortion_profile, bures_wasserstein_distance_sq, intrinsic_dim_twonn, analyze_layer_attractors, gromov_delta_hyperbolicity, orthogonal_procrustes, affine_ridge_align, pairwise_isometry_error_exact",
                 "CPU (f32/f64, pure Rust)",
-                "Scale-invariant spectral rank (Jacobi <=256 / RSVD >256), unbiased HSIC_1 CKA, PSD-checked Bures-Wasserstein, rate-distortion probes, TwoNN, 6 layer attractor invariants, Jacobi-SVD Procrustes alignment, and VrcQuire64 exact isometry error.",
+                "Scale-invariant spectral rank (Jacobi <=256 / RSVD >256), unbiased HSIC_1 CKA, PSD-checked Bures-Wasserstein, rate-distortion probes, TwoNN, 6 layer attractor invariants, Jacobi-SVD Procrustes, coverage-guarded Affine Ridge alignment (with Procrustes fallback), and VrcQuire64 exact isometry error.",
             ),
             (
                 "spectral_field",

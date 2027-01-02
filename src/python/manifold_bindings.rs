@@ -9,7 +9,7 @@ use super::{
 };
 use crate::kernels::{VRC_META_PRECISION_DROP, VRC_META_SATURATED};
 use crate::latent_geometry::{
-    analyze_layer_attractors_with_options, analyze_layer_trajectory,
+    affine_ridge_align, analyze_layer_attractors_with_options, analyze_layer_trajectory,
     analyze_layer_trajectory_with_config, basin_cohesion, basin_cohesion_from_activations,
     bures_wasserstein_distance_sq, distance_matrix_correlation, effective_rank_from_activations,
     effective_rank_from_activations_rsvd, effective_rank_from_eigenvalues, fast_spectral_ranks,
@@ -19,8 +19,9 @@ use crate::latent_geometry::{
     local_contraction_rate_with_options, orthogonal_procrustes,
     orthogonal_procrustes_from_cross_cov, pairwise_euclidean_distances,
     pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp,
-    randomized_svd_eigenvalues, rate_distortion_profile, IsometryErrorReport,
-    LatentGeometryError, ProcrustesResult, TrajectoryConfig, EXACT_JACOBI_THRESHOLD,
+    randomized_svd_eigenvalues, rate_distortion_profile, AffineRidgeResult, IsometryErrorReport,
+    LatentGeometryError, ProcrustesResult, TrajectoryConfig, DEFAULT_MAX_MAHALOBIS_RATIO,
+    EXACT_JACOBI_THRESHOLD,
 };
 use crate::spectral_field::{
     select_interp_mode, DctSpectralField2D, SpectralFieldError, SpectralInterpMode,
@@ -2251,6 +2252,8 @@ pub fn register_submodules(py: Python<'_>, parent: &Bound<'_, PyModule>) -> PyRe
         py_orthogonal_procrustes_from_cross_cov,
         &lg
     )?)?;
+    lg.add_function(wrap_pyfunction!(py_affine_ridge_align, &lg)?)?;
+    lg.add("DEFAULT_MAX_MAHALOBIS_RATIO", DEFAULT_MAX_MAHALOBIS_RATIO)?;
     lg.add_function(wrap_pyfunction!(py_pairwise_isometry_error_exact, &lg)?)?;
     lg.add_function(wrap_pyfunction!(
         py_pairwise_isometry_error_with_base_exp,
@@ -2351,6 +2354,86 @@ fn py_orthogonal_procrustes_from_cross_cov(
             .map_err(map_latent_err)
     })?;
     procrustes_to_dict(py, res)
+}
+
+fn affine_ridge_to_dict(py: Python<'_>, res: AffineRidgeResult) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item(
+        "weights",
+        VersorBufferF64::from_vec_2d(res.weights, res.rows, res.cols)?,
+    )?;
+    out.set_item("bias", VersorBufferF64::from_vec_1d(res.bias))?;
+    out.set_item("rows", res.rows)?;
+    out.set_item("cols", res.cols)?;
+    out.set_item("regularization", res.regularization)?;
+    out.set_item("residual_fro", res.residual_fro)?;
+    out.set_item("train_mean_mahalanobis_sq", res.train_mean_mahalanobis_sq)?;
+    out.set_item("train_max_mahalanobis_sq", res.train_max_mahalanobis_sq)?;
+    out.set_item("eval_mean_mahalanobis_sq", res.eval_mean_mahalanobis_sq)?;
+    out.set_item("coverage_ratio", res.coverage_ratio)?;
+    out.set_item("ood_fraction", res.ood_fraction)?;
+    out.set_item("condition_number", res.condition_number)?;
+    out.set_item("fallback_used", res.fallback_used)?;
+    out.set_item("fallback_reason", res.fallback_reason)?;
+    Ok(out.unbind())
+}
+
+#[pyfunction(name = "affine_ridge_align")]
+#[pyo3(signature = (a, b, lam = 1e-2, eval_a = None, max_mahalanobis_ratio = DEFAULT_MAX_MAHALOBIS_RATIO, procrustes_fallback = true))]
+fn py_affine_ridge_align(
+    py: Python<'_>,
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    lam: f64,
+    eval_a: Option<&Bound<'_, PyAny>>,
+    max_mahalanobis_ratio: f64,
+    procrustes_fallback: bool,
+) -> PyResult<Py<PyDict>> {
+    let res = with_f64_slice_2d(py, a, |aslice, na, da| {
+        with_f64_slice_2d(py, b, |bslice, nb, db| {
+            if na != nb {
+                return Err(PyValueError::new_err(format!(
+                    "Sample count mismatch (a={na}, b={nb})"
+                )));
+            }
+            match eval_a {
+                Some(ea_obj) => with_f64_slice_2d(py, ea_obj, |eslice, ne, de| {
+                    if de != da {
+                        return Err(PyValueError::new_err(format!(
+                            "Eval dim mismatch (eval_a={de}, a={da})"
+                        )));
+                    }
+                    affine_ridge_align(
+                        aslice,
+                        bslice,
+                        na,
+                        da,
+                        db,
+                        lam,
+                        Some(eslice),
+                        ne,
+                        max_mahalanobis_ratio,
+                        procrustes_fallback,
+                    )
+                    .map_err(map_latent_err)
+                }),
+                None => affine_ridge_align(
+                    aslice,
+                    bslice,
+                    na,
+                    da,
+                    db,
+                    lam,
+                    None,
+                    0,
+                    max_mahalanobis_ratio,
+                    procrustes_fallback,
+                )
+                .map_err(map_latent_err),
+            }
+        })
+    })?;
+    affine_ridge_to_dict(py, res)
 }
 
 fn isometry_report_to_dict(py: Python<'_>, rep: IsometryErrorReport) -> PyResult<Py<PyDict>> {
