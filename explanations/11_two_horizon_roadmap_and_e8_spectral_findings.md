@@ -51,7 +51,7 @@ Replacing `L04..L23` MoE experts (`640` experts; `L00..L03`, all `24` attentions
 | :--- | :--- | :--- |
 | `orthogonal_procrustes`, `WalshSpectralField64`, `DctSpectralField2D`, `pairwise_isometry_error_exact` (`VrcQuire64`), Slang kernel #15 (`spectral_align_batch.slang`) | **Implemented & committed** (`2edb51b`; NVRTC test extended to all 15 kernels in `v0.2.6` prep) | Done |
 | `select_interp_mode(delta_rel, threshold=0.25)` + antiparallel safeguard in `polar_geodesic` | **Implemented & committed** (`src/spectral_field.rs`, PyO3 binding `select_interp_mode`; GPU supports `linear`/`polar` only) | Done |
-| `E8-DP4A` 4-row AVX2+FMA+F16C kernel (`matvec_e8_prepared_avx2_fma_f16c`) | **Implemented & committed** (`fa0d871`, included in `v0.2.6` prep) | Short-term (release) |
+| `E8-DP4A` 4-row AVX2+FMA+F16C kernel (public `matvec_e8_dp4a_prepared` / `dot_row_e8_dp4a_prepared` → internal `matvec_e8_prepared_avx2_fma_f16c`) | **Implemented & committed** (`fa0d871`, included in `v0.2.6` prep) | Short-term (release) |
 | Remove single-coset `D_8 + 1/2` parity restriction in `src/quantization/e8_dp4a.rs` (`project_to_d8_box`) | **Implemented & committed** (`bec1a81`: `{-3,-1,+1,+3}` symmetric 2-bit; `-6.55%` MSE, `-0.074 KL` prose across 20L Granite-1B) | Done |
 | Canonized **Affine Ridge** aligner (with coverage check & automatic fallback to orthogonal Procrustes) | **Implemented & committed** (`bec1a81`: `src/latent_geometry.rs::affine_ridge_align` + PyO3 + `.pyi`, CPU-only solver) | Done |
 | Publish `v0.2.6` (`2edb51b`..`v0.2.6` prep) so `versorc-moe` drops `[patch.crates-io]` | **Prepared locally; pending push/tag** | **Short-term (1–4 wk)** |

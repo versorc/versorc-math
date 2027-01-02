@@ -101,7 +101,8 @@ Prepared locally on `main` (pending `git push` and tag `v0.2.6`; full iteration 
 - `latent_geometry::{pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp}` (448-bit `VrcQuire64` Frobenius distortion with checked `meta` flags; GPU computes `isometry_partials` only).
 - `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` (truncated deployable fields with `delta_rel < 0.25` geometry gate and antiparallel safeguard; GPU supports `linear`/`polar`, CPU supports `poincare_geodesic`).
 - `gpu`: Slang AOT kernel #15 (`spectral_align_batch`: `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, `isometry_partials`) compiled to SPIR-V, CUDA PTX, and NVRTC fallback.
-- `quantization::e8_dp4a`: 4-row AVX2+FMA+F16C `matvec_e8_prepared_avx2_fma_f16c` (`4.35x` CPU speedup on `7168x2048`) and symmetric 2-bit `{-3, -1, +1, +3}` quantization (`-6.55%` MSE vs prior single-coset `D_8 + 1/2`; CPU-only in this crate).
+- `quantization::e8_dp4a::{E8Dp4aPair128, dot_row_e8_dp4a_prepared, matvec_e8_dp4a_prepared, matvec_e8_dp4a_bytes_prerotated}`: public entry points auto-dispatching to the internal 4-row AVX2+FMA+F16C kernel (`4.35x` CPU speedup on `7168x2048`), with symmetric 2-bit `{-3, -1, +1, +3}` quantization in `pack_128_refined` (`-6.55%` MSE and `-0.074 KL` across 20 Granite-1B layers vs prior single-coset `D_8 + 1/2`, same `36 B / 128w` layout; CPU-only in this crate).
+  - **Impacted modules:** `quantization::e8_dp4a` CPU matvec/dot, `latent_geometry::rate_distortion_profile`, and downstream `versorc-moe` (Tier-2 CPU fallback and `.vrc` compilation). **Unchanged:** `src/lattice/e8.rs` (`E8Lattice`), `quant_lattice_batch.slang` GPU, `Clifford3Bit*`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `KvQ8Block64`, `sp2`, and the remaining Slang kernels.
 
 ## Quickstart Recipes
 

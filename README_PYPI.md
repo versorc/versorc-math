@@ -309,6 +309,7 @@ Prepared locally on `main` (pending `git push`, tag `v0.2.6`, and PyPI publicati
 - `latent_geometry.affine_ridge_align(a, b, lam=1e-2, eval_a=None, max_mahalanobis_ratio=3.0, procrustes_fallback=True)` (centered `f64` Cholesky Ridge with Mahalanobis^2 OOD coverage guard and automatic Procrustes fallback; CPU-only).
 - `latent_geometry.pairwise_isometry_error_exact` / `_with_base_exp` (448-bit `VrcQuire64` Frobenius distortion; GPU computes `isometry_partials` only).
 - `spectral_field` submodule: `WalshSpectralField64`, `DctSpectralField2D`, `select_interp_mode(delta_rel, threshold=0.25)`, and GPU kernel #15 (`dispatch_spectral_align_batch` / `*_device`, supporting `linear` and `polar` modes on GPU; `poincare_geodesic` is CPU-only).
+- `latent_geometry.rate_distortion_profile` (indirect `E8-DP4A` improvement): now measures `E8Dp4aPair128::pack_128_refined` with symmetric 2-bit `{-3, -1, +1, +3}` levels instead of the prior single-coset `D_8 + 1/2` parity restriction (`-6.55%` MSE and `-0.074 KL` across 20 stacked Granite-1B layers, same `36 B / 128w` layout). Note that `project_to_e8` / `project_to_d8` (`E8Lattice`) and `quant_lattice_batch` GPU are unchanged, and the 4-row AVX2+FMA+F16C `e8_dp4a` CPU matvec (`4.35x` in Rust / downstream `versorc-moe`) has no direct Python binding.
 
 ## Common Conventions & Pitfalls
 
