@@ -6,6 +6,7 @@
 from ._versorc_math import latent_geometry as _mod
 
 EXACT_JACOBI_THRESHOLD = _mod.EXACT_JACOBI_THRESHOLD
+DEFAULT_MAX_MAHALOBIS_RATIO = _mod.DEFAULT_MAX_MAHALOBIS_RATIO
 TrajectoryConfig = _mod.TrajectoryConfig
 
 jacobi_symmetric_eigenpairs = _mod.jacobi_symmetric_eigenpairs
@@ -35,11 +36,13 @@ intrinsic_dim_twonn = _mod.intrinsic_dim_twonn
 analyze_layer_attractors = _mod.analyze_layer_attractors
 orthogonal_procrustes = _mod.orthogonal_procrustes
 orthogonal_procrustes_from_cross_cov = _mod.orthogonal_procrustes_from_cross_cov
+affine_ridge_align = _mod.affine_ridge_align
 pairwise_isometry_error_exact = _mod.pairwise_isometry_error_exact
 pairwise_isometry_error_with_base_exp = _mod.pairwise_isometry_error_with_base_exp
 
 __all__ = [
     "EXACT_JACOBI_THRESHOLD",
+    "DEFAULT_MAX_MAHALOBIS_RATIO",
     "TrajectoryConfig",
     "jacobi_symmetric_eigenpairs",
     "jacobi_symmetric_eigenvalues",
@@ -68,6 +71,7 @@ __all__ = [
     "analyze_layer_attractors",
     "orthogonal_procrustes",
     "orthogonal_procrustes_from_cross_cov",
+    "affine_ridge_align",
     "pairwise_isometry_error_exact",
     "pairwise_isometry_error_with_base_exp",
 ]

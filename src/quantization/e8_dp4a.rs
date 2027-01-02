@@ -2,8 +2,10 @@
 // VERSORC-MATH: GOSSET E8-DP4A 2.25 BPW HARDWARE INT8 DOT-PRODUCT QUANTIZER
 // License: Apache-2.0
 //
-// Combines Dyadic Walsh-Hadamard Versor isotropization with the 8-dimensional
-// Gosset E8 lattice shifted coset (D8 + 1/2 * 1) at 2 bits/coordinate:
+// Combines Dyadic Walsh-Hadamard Versor isotropization with symmetric 2-bit
+// 4-level quantization `{-3, -1, +1, +3}` (zero-LUT DP4A wire format matching
+// the shifted Gosset `E8` coset slot layout, without the single-coset `D8`
+// even-sum parity restriction inside the bounded 2-bit cube `[-2, 1]^8`):
 //   - 128 weights per pair block = 36 bytes (9 x u32) = 2.2500 bpw exact!
 //   - 47.1% smaller than Clifford4-DP4A (68 B) and 30.8% smaller than
 //     Clifford3-G64 (52 B) — tailored for cold MoE experts in UMA DDR5 and
@@ -25,7 +27,6 @@
 // ============================================================================
 
 use super::clifford_4bit_dp4a::{f16_to_f32, f32_to_f16, PreparedClifford4Input};
-use crate::lattice::E8_DIMENSION;
 
 pub const E8_DP4A_PAIR_WEIGHTS: usize = 128;
 pub const E8_DP4A_GROUP_SIZE: usize = 64;
@@ -66,78 +67,26 @@ pub const fn swar_unpack_e8_i8x4(word: u32, bit_shift: u32) -> u32 {
     ((u << 1).wrapping_add(0x7D7D_7D7D)) ^ 0x8080_8080
 }
 
-/// Closest point in the bounded shifted-E8 box `[-2, 1]^8 ∩ D_8` (even coordinate sum).
-///
-/// Guarantees every returned integer vector stays strictly inside `{-2, -1, 0, +1}^8`
-/// (corresponding to 2-bit codes `{0, 1, 2, 3}` / signed `{-3, -1, +1, +3}`) AND satisfies
-/// exact `D_8` even-sum parity without post-projection clamping breaking parity.
-#[inline]
-fn project_to_d8_box(x: &[f32; E8_DIMENSION]) -> [i32; E8_DIMENSION] {
-    let mut f = [0i32; E8_DIMENSION];
-    let mut sum = 0i32;
-    for i in 0..E8_DIMENSION {
-        let rounded = x[i].round().clamp(-2.0, 1.0) as i32;
-        f[i] = rounded;
-        sum += rounded;
-    }
-    if (sum & 1) != 0 {
-        // Choose the coordinate whose legal ±1 flip inside [-2, 1] minimizes squared error delta:
-        // delta_err = (x[i] - candidate)^2 - (x[i] - f[i])^2 = 1 - 2 * step * (x[i] - f[i]).
-        let mut best_idx = 0usize;
-        let mut best_cand = f[0];
-        let mut best_delta = f32::INFINITY;
-        for i in 0..E8_DIMENSION {
-            let fi = f[i];
-            let diff = x[i] - (fi as f32);
-            if fi < 1 {
-                let delta = 1.0 - 2.0 * diff;
-                if delta < best_delta {
-                    best_delta = delta;
-                    best_idx = i;
-                    best_cand = fi + 1;
-                }
-            }
-            if fi > -2 {
-                let delta = 1.0 + 2.0 * diff;
-                if delta < best_delta {
-                    best_delta = delta;
-                    best_idx = i;
-                    best_cand = fi - 1;
-                }
-            }
-        }
-        f[best_idx] = best_cand;
-    }
-    f
-}
-
+/// Unconstrained symmetric 2-bit quantization onto `{-3, -1, +1, +3} * half_step`
+/// (`u in {0, 1, 2, 3}`), eliminating the `+6.6%` MSE penalty of forcing a single
+/// `D_8 + 1/2` even-sum coset inside the bounded cube `[-2, 1]^8`.
 #[inline]
 fn quantize_e8_group64_step(w: &[f32; 64], half_step: f32) -> ([u8; 64], f32) {
     // Lattice unit spacing is `step = 2 * half_step`, so levels `{-1.5, -0.5, +0.5, +1.5} * step`
-    // equal `{-3, -1, +1, +3} * half_step`.
+    // equal `{-3, -1, +1, +3} * half_step`, with optimal midpoints at `{-2, 0, +2} * half_step`.
     let step = (2.0 * half_step).max(1e-12);
     let inv_step = 1.0 / step;
     let mut codes = [0u8; 64];
     let mut dot_wq = 0.0f32;
     let mut norm_q_sq = 0.0f32;
 
-    for blk in 0..8 {
-        let base = blk * E8_DIMENSION;
-        let mut shifted = [0.0f32; E8_DIMENSION];
-        for d in 0..E8_DIMENSION {
-            // Clamp inside the representable shifted D8 cube [-2.0, +1.0] before bounded
-            // Conway-Sloane projection so extreme outliers don't flip parity on an unrelated coordinate.
-            shifted[d] = (w[base + d] * inv_step - 0.5).clamp(-2.0, 1.0);
-        }
-        let p_int = project_to_d8_box(&shifted);
-        for d in 0..E8_DIMENSION {
-            // p_int in {-2, -1, 0, 1} -> p_int + 0.5 in {-1.5, -0.5, +0.5, +1.5} -> q in {0,1,2,3}
-            let q = (p_int[d] + 2) as u8;
-            codes[base + d] = q;
-            let q_signed = (2 * (q as i32) - 3) as f32;
-            dot_wq += w[base + d] * q_signed;
-            norm_q_sq += q_signed * q_signed;
-        }
+    for i in 0..64 {
+        let p_int = (w[i] * inv_step - 0.5).round().clamp(-2.0, 1.0) as i32;
+        let q = (p_int + 2) as u8;
+        codes[i] = q;
+        let q_signed = (2 * (q as i32) - 3) as f32;
+        dot_wq += w[i] * q_signed;
+        norm_q_sq += q_signed * q_signed;
     }
 
     let next_half_step = if norm_q_sq > 1e-12 {
@@ -292,8 +241,9 @@ fn dot_e8_group64_q8(codes: &[u32; 4], w_half_step: f32, x: &[f32]) -> f32 {
 }
 
 impl E8Dp4aPair128 {
-    /// Quantizes 128 rotated weights into 36 bytes (`2.25 bpw`) using Conway-Sloane E8
-    /// projection with multi-init 2-step ALS scale refinement.
+    /// Quantizes 128 rotated weights into 36 bytes (`2.25 bpw`) using symmetric
+    /// 2-bit levels `{-3, -1, +1, +3}` with multi-init 2-step ALS scale refinement.
+    /// Zero-LUT DP4A wire format is unchanged.
     pub fn pack_128_refined(weights: &[f32; 128]) -> Self {
         let g0: &[f32; 64] = weights[0..64].try_into().unwrap();
         let g1: &[f32; 64] = weights[64..128].try_into().unwrap();
@@ -810,8 +760,8 @@ mod tests {
     }
 
     #[test]
-    fn test_e8_dp4a_d8_parity_under_outliers_and_matvec_api() {
-        // 1. Extreme clamped outlier pattern that previously broke D8 even-sum parity
+    fn test_e8_dp4a_symmetric_levels_under_outliers_and_matvec_api() {
+        // 1. Extreme outlier pattern saturates cleanly onto +3 without flipping unrelated zeros
         let mut w_out = [0.0f32; 128];
         for blk in 0..16 {
             w_out[blk * 8] = 100.0;
@@ -820,26 +770,22 @@ mod tests {
         }
         let pair_out = E8Dp4aPair128::pack_128_refined(&w_out);
         for codes in [&pair_out.g0_codes, &pair_out.g1_codes] {
-            let mut q = [0i32; 64];
-            for (j, &word) in codes.iter().enumerate() {
-                let base = j * 16;
+            for &word in codes.iter() {
                 for shift in 0..4u32 {
                     let bytes = swar_unpack_e8_i8x4(word, shift * 2).to_le_bytes();
-                    for k in 0..4 {
-                        let signed = bytes[k] as i8 as i32; // in {-3, -1, +1, +3}
-                        q[base + (shift as usize) * 4 + k] = (signed - 1) / 2; // in {-2, -1, 0, +1}
+                    for &b in &bytes {
+                        let signed = b as i8;
+                        assert!(
+                            matches!(signed, -3 | -1 | 1 | 3),
+                            "Unexpected E8-DP4A level {signed}"
+                        );
                     }
                 }
             }
-            for blk in 0..8 {
-                let sum: i32 = q[blk * 8..(blk + 1) * 8].iter().sum();
-                assert_eq!(
-                    sum & 1,
-                    0,
-                    "Block {blk} violated D8 even-sum parity (sum = {sum})"
-                );
-            }
         }
+        let mut dec_out = [0.0f32; 128];
+        pair_out.unpack_128(&mut dec_out);
+        assert!(dec_out[0] > 50.0 && dec_out[1] > 50.0 && dec_out[2] > 50.0);
 
         // 2. Zero-weight block reconstructs to exact 0.0
         let zero_pair = E8Dp4aPair128::pack_128_refined(&[0.0f32; 128]);

@@ -104,6 +104,15 @@ def orthogonal_procrustes_from_cross_cov(
     tol: float = 1e-12,
     max_sweeps: int = 64,
 ) -> Dict[str, Any]: ...
+DEFAULT_MAX_MAHALOBIS_RATIO: float
+def affine_ridge_align(
+    a: Float642D,
+    b: Float642D,
+    lam: float = 1e-2,
+    eval_a: Optional[Float642D] = None,
+    max_mahalanobis_ratio: float = 3.0,
+    procrustes_fallback: bool = True,
+) -> Dict[str, Any]: ...
 def pairwise_isometry_error_exact(
     d_orig: Float64Seq,
     d_desp: Float64Seq,

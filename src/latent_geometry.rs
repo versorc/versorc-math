@@ -2982,3 +2982,406 @@ pub fn pairwise_isometry_error_exact(
         has_quire_issue: has_issue,
     })
 }
+
+// ============================================================================
+// AFFINE RIDGE ALIGNMENT WITH OOD COVERAGE GUARD & PROCRUSTES FALLBACK
+// ============================================================================
+
+/// Default maximum ratio `eval_mean_mahalanobis_sq / train_mean_mahalanobis_sq`
+/// before `affine_ridge_align` flags out-of-distribution drift.
+pub const DEFAULT_MAX_MAHALOBIS_RATIO: f64 = 3.0;
+
+/// Result of regularized affine alignment `B ≈ A * W + b` with regularized
+/// Mahalanobis coverage diagnostics and optional orthogonal Procrustes fallback.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AffineRidgeResult {
+    /// Linear map `W` stored row-major (`rows = dim_a`, `cols = dim_b`).
+    pub weights: Vec<f64>,
+    /// Intercept vector `b` (`len = dim_b`).
+    pub bias: Vec<f64>,
+    pub rows: usize,
+    pub cols: usize,
+    /// Ridge regularization strength `lambda` applied to `(1/n) A_c^T A_c + lambda * I`.
+    pub regularization: f64,
+    /// Frobenius fit residual `||A * W + b - B||_F`.
+    pub residual_fro: f64,
+    /// Mean regularized squared Mahalanobis distance on the training set.
+    pub train_mean_mahalanobis_sq: f64,
+    /// Maximum regularized squared Mahalanobis distance on the training set.
+    pub train_max_mahalanobis_sq: f64,
+    /// Mean regularized squared Mahalanobis distance on `eval_a`, if provided.
+    pub eval_mean_mahalanobis_sq: Option<f64>,
+    /// `eval_mean_mahalanobis_sq / train_mean_mahalanobis_sq` (`1.0` when `eval_a` is omitted).
+    pub coverage_ratio: f64,
+    /// Fraction of `eval_a` samples exceeding `2.5 * train_max_mahalanobis_sq` (`0.0` if no `eval_a`).
+    pub ood_fraction: f64,
+    /// Diagonal-based Cholesky condition proxy `(max_i L_ii / min_i L_ii)^2` of `G = (1/n) A_c^T A_c + lambda * I`.
+    pub condition_number: f64,
+    /// Whether alignment fell back to `orthogonal_procrustes`.
+    pub fallback_used: bool,
+    /// Reason fallback was triggered (`"ood_coverage_exceeded"` or `"ill_conditioned"`), if any.
+    pub fallback_reason: Option<String>,
+}
+
+impl AffineRidgeResult {
+    /// Applies the fitted affine map `Y = X * W + b` to row-major `X [n_samples, rows]`.
+    pub fn apply(&self, x: &[f64], n_samples: usize) -> Result<Vec<f64>, LatentGeometryError> {
+        let exp = n_samples
+            .checked_mul(self.rows)
+            .ok_or(LatentGeometryError::InvalidParameter)?;
+        if x.len() != exp {
+            return Err(LatentGeometryError::ShapeMismatch {
+                expected: exp,
+                got: x.len(),
+            });
+        }
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err(LatentGeometryError::NonFiniteInput);
+        }
+        let mut out = vec![0.0f64; n_samples * self.cols];
+        for s in 0..n_samples {
+            let xr = &x[s * self.rows..(s + 1) * self.rows];
+            let yr = &mut out[s * self.cols..(s + 1) * self.cols];
+            yr.copy_from_slice(&self.bias);
+            for i in 0..self.rows {
+                let xi = xr[i];
+                let wrow = &self.weights[i * self.cols..(i + 1) * self.cols];
+                for j in 0..self.cols {
+                    yr[j] += xi * wrow[j];
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn cholesky_lower_spd(gram: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut l = vec![0.0f64; n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let mut sum = gram[i * n + j];
+            for k in 0..j {
+                sum -= l[i * n + k] * l[j * n + k];
+            }
+            if i == j {
+                if !sum.is_finite() || sum <= 0.0 {
+                    return None;
+                }
+                l[i * n + j] = sum.sqrt();
+            } else {
+                l[i * n + j] = sum / l[j * n + j];
+            }
+        }
+    }
+    Some(l)
+}
+
+fn chol_forward_sub(l: &[f64], n: usize, rhs: &[f64], out: &mut [f64]) {
+    for i in 0..n {
+        let mut sum = rhs[i];
+        let row = &l[i * n..i * n + i];
+        for (k, &lik) in row.iter().enumerate() {
+            sum -= lik * out[k];
+        }
+        out[i] = sum / l[i * n + i];
+    }
+}
+
+fn chol_back_sub(l: &[f64], n: usize, rhs: &[f64], out: &mut [f64]) {
+    for i in (0..n).rev() {
+        let mut sum = rhs[i];
+        for k in (i + 1)..n {
+            sum -= l[k * n + i] * out[k];
+        }
+        out[i] = sum / l[i * n + i];
+    }
+}
+
+/// Fits a centered ridge-regularized affine aligner `B ≈ A * W + b` (`pure Rust f64`)
+/// with regularized Mahalanobis coverage auditing over optional `eval_a`.
+///
+/// When `procrustes_fallback` is enabled and either:
+/// - `eval_mean_mahalanobis_sq / train_mean_mahalanobis_sq > max_mahalanobis_ratio`, or
+/// - the regularized Gram matrix is non-SPD / severely ill-conditioned (`cond > 1e12`),
+///
+/// the function automatically falls back to `orthogonal_procrustes(a, b, ...)`
+/// (`bias = 0`, `fallback_used = true`), preserving the coverage diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub fn affine_ridge_align(
+    a: &[f64],
+    b: &[f64],
+    n_samples: usize,
+    dim_a: usize,
+    dim_b: usize,
+    lambda: f64,
+    eval_a: Option<&[f64]>,
+    n_eval: usize,
+    max_mahalanobis_ratio: f64,
+    procrustes_fallback: bool,
+) -> Result<AffineRidgeResult, LatentGeometryError> {
+    if n_samples == 0 || dim_a == 0 || dim_b == 0 {
+        return Err(LatentGeometryError::EmptyInput);
+    }
+    if !lambda.is_finite() || lambda <= 0.0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    if !max_mahalanobis_ratio.is_finite() || max_mahalanobis_ratio <= 0.0 {
+        return Err(LatentGeometryError::InvalidParameter);
+    }
+    let exp_a = n_samples
+        .checked_mul(dim_a)
+        .ok_or(LatentGeometryError::InvalidParameter)?;
+    let exp_b = n_samples
+        .checked_mul(dim_b)
+        .ok_or(LatentGeometryError::InvalidParameter)?;
+    if a.len() != exp_a {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: exp_a,
+            got: a.len(),
+        });
+    }
+    if b.len() != exp_b {
+        return Err(LatentGeometryError::ShapeMismatch {
+            expected: exp_b,
+            got: b.len(),
+        });
+    }
+    if a.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) {
+        return Err(LatentGeometryError::NonFiniteInput);
+    }
+    if let Some(ea) = eval_a {
+        if n_eval == 0 {
+            return Err(LatentGeometryError::EmptyInput);
+        }
+        let exp_e = n_eval
+            .checked_mul(dim_a)
+            .ok_or(LatentGeometryError::InvalidParameter)?;
+        if ea.len() != exp_e {
+            return Err(LatentGeometryError::ShapeMismatch {
+                expected: exp_e,
+                got: ea.len(),
+            });
+        }
+        if ea.iter().any(|v| !v.is_finite()) {
+            return Err(LatentGeometryError::NonFiniteInput);
+        }
+    }
+
+    let inv_n = 1.0 / (n_samples as f64);
+    let mut mu_a = vec![0.0f64; dim_a];
+    let mut mu_b = vec![0.0f64; dim_b];
+    for s in 0..n_samples {
+        let ra = &a[s * dim_a..(s + 1) * dim_a];
+        let rb = &b[s * dim_b..(s + 1) * dim_b];
+        for i in 0..dim_a {
+            mu_a[i] += ra[i];
+        }
+        for j in 0..dim_b {
+            mu_b[j] += rb[j];
+        }
+    }
+    for v in &mut mu_a {
+        *v *= inv_n;
+    }
+    for v in &mut mu_b {
+        *v *= inv_n;
+    }
+
+    let mut gram = vec![0.0f64; dim_a * dim_a];
+    let mut cross = vec![0.0f64; dim_a * dim_b];
+    let mut ac = vec![0.0f64; dim_a];
+    for s in 0..n_samples {
+        let ra = &a[s * dim_a..(s + 1) * dim_a];
+        let rb = &b[s * dim_b..(s + 1) * dim_b];
+        for i in 0..dim_a {
+            ac[i] = ra[i] - mu_a[i];
+        }
+        for i in 0..dim_a {
+            let ai = ac[i];
+            let grow = &mut gram[i * dim_a..(i + 1) * dim_a];
+            for j in 0..=i {
+                grow[j] += ai * ac[j];
+            }
+            let crow = &mut cross[i * dim_b..(i + 1) * dim_b];
+            for j in 0..dim_b {
+                crow[j] += ai * (rb[j] - mu_b[j]);
+            }
+        }
+    }
+    for i in 0..dim_a {
+        for j in 0..=i {
+            let val = gram[i * dim_a + j] * inv_n + if i == j { lambda } else { 0.0 };
+            gram[i * dim_a + j] = val;
+            gram[j * dim_a + i] = val;
+        }
+    }
+    for v in &mut cross {
+        *v *= inv_n;
+    }
+
+    let chol_opt = cholesky_lower_spd(&gram, dim_a);
+    let (chol, cond_num) = match chol_opt {
+        Some(l) => {
+            let mut min_d = f64::INFINITY;
+            let mut max_d = 0.0f64;
+            for i in 0..dim_a {
+                let d_ii = l[i * dim_a + i];
+                min_d = min_d.min(d_ii);
+                max_d = max_d.max(d_ii);
+            }
+            let cond = if min_d > 0.0 {
+                (max_d / min_d) * (max_d / min_d)
+            } else {
+                f64::INFINITY
+            };
+            (Some(l), cond)
+        }
+        None => (None, f64::INFINITY),
+    };
+
+    if chol.is_none() || !cond_num.is_finite() || cond_num > 1e12 {
+        if !procrustes_fallback {
+            return Err(LatentGeometryError::DegenerateInput);
+        }
+        let proc_res =
+            orthogonal_procrustes(a, b, n_samples, dim_a, dim_b, false, 1e-12, 64)?;
+        return Ok(AffineRidgeResult {
+            weights: proc_res.matrix,
+            bias: vec![0.0f64; dim_b],
+            rows: dim_a,
+            cols: dim_b,
+            regularization: lambda,
+            residual_fro: proc_res.residual_fro,
+            train_mean_mahalanobis_sq: 0.0,
+            train_max_mahalanobis_sq: 0.0,
+            eval_mean_mahalanobis_sq: None,
+            coverage_ratio: f64::INFINITY,
+            ood_fraction: if eval_a.is_some() { 1.0 } else { 0.0 },
+            condition_number: cond_num,
+            fallback_used: true,
+            fallback_reason: Some("ill_conditioned".to_string()),
+        });
+    }
+    let l = chol.unwrap();
+
+    // Regularized squared Mahalanobis distances m^2(x) = ||L^{-1}(x - mu_a)||_2^2
+    let mut z_buf = vec![0.0f64; dim_a];
+    let mut diff_buf = vec![0.0f64; dim_a];
+    let mut train_m2_sum = 0.0f64;
+    let mut train_m2_max = 0.0f64;
+    for s in 0..n_samples {
+        let ra = &a[s * dim_a..(s + 1) * dim_a];
+        for i in 0..dim_a {
+            diff_buf[i] = ra[i] - mu_a[i];
+        }
+        chol_forward_sub(&l, dim_a, &diff_buf, &mut z_buf);
+        let m2: f64 = z_buf.iter().map(|v| v * v).sum();
+        train_m2_sum += m2;
+        if m2 > train_m2_max {
+            train_m2_max = m2;
+        }
+    }
+    let train_mean_m2 = train_m2_sum * inv_n;
+
+    let mut eval_mean_m2_opt = None;
+    let mut coverage_ratio = 1.0f64;
+    let mut ood_fraction = 0.0f64;
+    if let Some(ea) = eval_a {
+        let cutoff = (2.5 * train_m2_max).max(1e-12);
+        let mut eval_sum = 0.0f64;
+        let mut ood_cnt = 0usize;
+        for s in 0..n_eval {
+            let ra = &ea[s * dim_a..(s + 1) * dim_a];
+            for i in 0..dim_a {
+                diff_buf[i] = ra[i] - mu_a[i];
+            }
+            chol_forward_sub(&l, dim_a, &diff_buf, &mut z_buf);
+            let m2: f64 = z_buf.iter().map(|v| v * v).sum();
+            eval_sum += m2;
+            if m2 > cutoff {
+                ood_cnt += 1;
+            }
+        }
+        let em = eval_sum / (n_eval as f64);
+        eval_mean_m2_opt = Some(em);
+        coverage_ratio = em / train_mean_m2.max(1e-12);
+        ood_fraction = (ood_cnt as f64) / (n_eval as f64);
+    }
+
+    if procrustes_fallback && eval_a.is_some() && coverage_ratio > max_mahalanobis_ratio {
+        let proc_res =
+            orthogonal_procrustes(a, b, n_samples, dim_a, dim_b, false, 1e-12, 64)?;
+        return Ok(AffineRidgeResult {
+            weights: proc_res.matrix,
+            bias: vec![0.0f64; dim_b],
+            rows: dim_a,
+            cols: dim_b,
+            regularization: lambda,
+            residual_fro: proc_res.residual_fro,
+            train_mean_mahalanobis_sq: train_mean_m2,
+            train_max_mahalanobis_sq: train_m2_max,
+            eval_mean_mahalanobis_sq: eval_mean_m2_opt,
+            coverage_ratio,
+            ood_fraction,
+            condition_number: cond_num,
+            fallback_used: true,
+            fallback_reason: Some("ood_coverage_exceeded".to_string()),
+        });
+    }
+
+    // Solve G * W = C column by column using Cholesky factor L
+    let mut weights = vec![0.0f64; dim_a * dim_b];
+    let mut rhs = vec![0.0f64; dim_a];
+    let mut sol = vec![0.0f64; dim_a];
+    for j in 0..dim_b {
+        for i in 0..dim_a {
+            rhs[i] = cross[i * dim_b + j];
+        }
+        chol_forward_sub(&l, dim_a, &rhs, &mut z_buf);
+        chol_back_sub(&l, dim_a, &z_buf, &mut sol);
+        for i in 0..dim_a {
+            weights[i * dim_b + j] = sol[i];
+        }
+    }
+
+    let mut bias = mu_b.clone();
+    for i in 0..dim_a {
+        let mi = mu_a[i];
+        let wrow = &weights[i * dim_b..(i + 1) * dim_b];
+        for j in 0..dim_b {
+            bias[j] -= mi * wrow[j];
+        }
+    }
+
+    // Exact training Frobenius residual ||A * W + b - B||_F
+    let mut res_sq = 0.0f64;
+    for s in 0..n_samples {
+        let ra = &a[s * dim_a..(s + 1) * dim_a];
+        let rb = &b[s * dim_b..(s + 1) * dim_b];
+        for j in 0..dim_b {
+            let mut pred = bias[j];
+            for i in 0..dim_a {
+                pred += ra[i] * weights[i * dim_b + j];
+            }
+            let diff = pred - rb[j];
+            res_sq += diff * diff;
+        }
+    }
+
+    Ok(AffineRidgeResult {
+        weights,
+        bias,
+        rows: dim_a,
+        cols: dim_b,
+        regularization: lambda,
+        residual_fro: res_sq.sqrt(),
+        train_mean_mahalanobis_sq: train_mean_m2,
+        train_max_mahalanobis_sq: train_m2_max,
+        eval_mean_mahalanobis_sq: eval_mean_m2_opt,
+        coverage_ratio,
+        ood_fraction,
+        condition_number: cond_num,
+        fallback_used: false,
+        fallback_reason: None,
+    })
+}

@@ -10,8 +10,9 @@
 use nalgebra::DMatrix;
 use versorc_math::kernels::{VRC_META_PRECISION_DROP, VRC_META_SATURATED};
 use versorc_math::latent_geometry::{
-    orthogonal_procrustes, orthogonal_procrustes_from_cross_cov, pairwise_isometry_error_exact,
-    pairwise_isometry_error_with_base_exp,
+    affine_ridge_align, orthogonal_procrustes, orthogonal_procrustes_from_cross_cov,
+    pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp,
+    DEFAULT_MAX_MAHALOBIS_RATIO,
 };
 use versorc_math::spectral_field::{
     select_interp_mode, DctSpectralField2D, SpectralInterpMode, WalshSpectralField64,
@@ -523,4 +524,129 @@ fn spectral_align_gpu_parity_cpu_vulkan_cuda() {
             iso_ref64.error
         );
     }
+}
+
+#[test]
+fn affine_ridge_align_matches_nalgebra_and_triggers_ood_fallback() {
+    let n = 96usize;
+    let da = 6usize;
+    let db = 4usize;
+    let lam = 1e-2f64;
+    let a = rand_mat(n, da, 404);
+    let w_true = rand_mat(da, db, 505);
+    let b_true = [0.75f64, -1.25, 0.3, 2.1];
+    let mut b = mat_mul(&a, &w_true, n, da, db);
+    for s in 0..n {
+        for j in 0..db {
+            b[s * db + j] += b_true[j];
+        }
+    }
+
+    // 1. In-domain evaluation (same distribution, no fallback)
+    let eval_in = rand_mat(32, da, 606);
+    let res = affine_ridge_align(
+        &a,
+        &b,
+        n,
+        da,
+        db,
+        lam,
+        Some(&eval_in),
+        32,
+        DEFAULT_MAX_MAHALOBIS_RATIO,
+        true,
+    )
+    .unwrap();
+    assert!(!res.fallback_used);
+    assert!(res.fallback_reason.is_none());
+    assert!(res.coverage_ratio < DEFAULT_MAX_MAHALOBIS_RATIO);
+
+    // Compare directly against nalgebra Cholesky reference
+    let ma = DMatrix::from_row_slice(n, da, &a);
+    let mb = DMatrix::from_row_slice(n, db, &b);
+    let mu_a = ma.row_mean();
+    let mu_b = mb.row_mean();
+    let mut ac = ma.clone();
+    let mut bc = mb.clone();
+    for r in 0..n {
+        ac.set_row(r, &(ma.row(r) - &mu_a));
+        bc.set_row(r, &(mb.row(r) - &mu_b));
+    }
+    let gram = (&ac.transpose() * &ac) / (n as f64) + DMatrix::identity(da, da) * lam;
+    let cross = (&ac.transpose() * &bc) / (n as f64);
+    let w_ref = gram.cholesky().unwrap().solve(&cross);
+    let b_ref = &mu_b - &mu_a * &w_ref;
+    let mut w_err = 0.0f64;
+    for i in 0..da {
+        for j in 0..db {
+            w_err = w_err.max((res.weights[i * db + j] - w_ref[(i, j)]).abs());
+        }
+    }
+    let mut b_err = 0.0f64;
+    for j in 0..db {
+        b_err = b_err.max((res.bias[j] - b_ref[(0, j)]).abs());
+    }
+    assert!(w_err < 1e-12, "W mismatch vs nalgebra: {w_err}");
+    assert!(b_err < 1e-12, "b mismatch vs nalgebra: {b_err}");
+
+    // Verify apply() reproduces B closely at small lambda
+    let pred = res.apply(&a, n).unwrap();
+    assert!(fro_diff(&pred, &b) < 0.8);
+
+    // 2. Strong OOD shift triggers automatic orthogonal_procrustes fallback
+    let eval_ood: Vec<f64> = rand_mat(24, da, 909).into_iter().map(|v| v * 8.0 + 5.0).collect();
+    let res_ood = affine_ridge_align(
+        &a,
+        &b,
+        n,
+        da,
+        db,
+        lam,
+        Some(&eval_ood),
+        24,
+        DEFAULT_MAX_MAHALOBIS_RATIO,
+        true,
+    )
+    .unwrap();
+    assert!(res_ood.fallback_used);
+    assert_eq!(
+        res_ood.fallback_reason.as_deref(),
+        Some("ood_coverage_exceeded")
+    );
+    assert!(res_ood.coverage_ratio > DEFAULT_MAX_MAHALOBIS_RATIO);
+    assert!(res_ood.ood_fraction > 0.9);
+    let proc_ref = orthogonal_procrustes(&a, &b, n, da, db, false, 1e-12, 64).unwrap();
+    assert!(fro_diff(&res_ood.weights, &proc_ref.matrix) < 1e-12);
+    assert!(res_ood.bias.iter().all(|&v| v == 0.0));
+
+    // 3. Exact orthogonal-subspace shift (train has dim 4..6 zeroed) triggers fallback cleanly
+    let mut a_sub = a.clone();
+    for s in 0..n {
+        a_sub[s * da + 4] = 0.0;
+        a_sub[s * da + 5] = 0.0;
+    }
+    let mut eval_orth = vec![0.0f64; 16 * da];
+    for s in 0..16 {
+        eval_orth[s * da + 4] = 1.0;
+        eval_orth[s * da + 5] = -1.0;
+    }
+    let res_sub = affine_ridge_align(
+        &a_sub,
+        &b,
+        n,
+        da,
+        db,
+        1e-3,
+        Some(&eval_orth),
+        16,
+        DEFAULT_MAX_MAHALOBIS_RATIO,
+        true,
+    )
+    .unwrap();
+    assert!(res_sub.fallback_used);
+    assert_eq!(
+        res_sub.fallback_reason.as_deref(),
+        Some("ood_coverage_exceeded")
+    );
+    assert!(res_sub.coverage_ratio > 100.0);
 }

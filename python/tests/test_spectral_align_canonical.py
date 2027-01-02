@@ -155,6 +155,33 @@ class TestCanonicalMethods(unittest.TestCase):
         flat_cpu = [x for row in cpu_w for x in row]
         self.assertLess(max(abs(x - y) for x, y in zip(dev_w, flat_cpu)), 1e-5)
 
+    def test_affine_ridge_align_and_ood_fallback(self):
+        a = _rand_2d(48, 6, 301)
+        w_true = _rand_2d(6, 4, 302)
+        bias_true = [0.5, -1.0, 0.25, 1.5]
+        b = [
+            [sum(a[i][k] * w_true[k][j] for k in range(6)) + bias_true[j] for j in range(4)]
+            for i in range(48)
+        ]
+        eval_in = _rand_2d(16, 6, 303)
+        res = vm.latent_geometry.affine_ridge_align(a, b, lam=1e-6, eval_a=eval_in)
+        self.assertFalse(res["fallback_used"])
+        self.assertIsNone(res["fallback_reason"])
+        self.assertLess(res["coverage_ratio"], vm.latent_geometry.DEFAULT_MAX_MAHALOBIS_RATIO)
+        self.assertLess(res["residual_fro"], 1e-3)
+        self.assertLess(_fro_diff(res["weights"].tolist(), w_true), 1e-3)
+        b_err = max(abs(x - y) for x, y in zip(res["bias"].tolist(), bias_true))
+        self.assertLess(b_err, 1e-3)
+
+        eval_ood = [[v * 10.0 + 4.0 for v in row] for row in _rand_2d(16, 6, 304)]
+        res_ood = vm.latent_geometry.affine_ridge_align(a, b, lam=1e-2, eval_a=eval_ood)
+        self.assertTrue(res_ood["fallback_used"])
+        self.assertEqual(res_ood["fallback_reason"], "ood_coverage_exceeded")
+        self.assertGreater(res_ood["coverage_ratio"], vm.latent_geometry.DEFAULT_MAX_MAHALOBIS_RATIO)
+        proc = vm.latent_geometry.orthogonal_procrustes(a, b)
+        self.assertLess(_fro_diff(res_ood["weights"].tolist(), proc["matrix"].tolist()), 1e-10)
+        self.assertTrue(all(x == 0.0 for x in res_ood["bias"].tolist()))
+
 
 if __name__ == "__main__":
     unittest.main()
