@@ -30,7 +30,7 @@
 [![GPU: CUDA & Vulkan Slang AOT](https://img.shields.io/badge/Compute-CUDA%20%7C%20Vulkan%20(Slang%20AOT)-green.svg)](https://github.com/versorc/versorc-math)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/versorc/versorc-math/pulls)
 
-**Pure-Rust Clifford Geometric Algebra, 64-byte DOP versor kernels, exact 448-bit reductions, statistical manifolds, 0D grid topology, and 14 Slang AOT GPU kernels (`Vulkan SPIR-V` + `CUDA PTX/NVRTC` + `CPU SIMD`) — zero required runtime dependencies.** Ships zero-copy PyO3 bindings, PEP 561 `.pyi` stubs, and the `versorc-math` CLI under the **Apache License 2.0**.
+**Pure-Rust Clifford Geometric Algebra, 64-byte DOP versor kernels, exact 448-bit reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and 15 Slang AOT GPU kernels (`Vulkan SPIR-V` + `CUDA PTX/NVRTC` + `CPU SIMD`) — zero required runtime dependencies.** Ships zero-copy PyO3 bindings, PEP 561 `.pyi` stubs, and the `versorc-math` CLI under the **Apache License 2.0**.
 
 | What You Can Run Today (`v0.2.5`) | Rust / Python / CLI | Practical Outcome |
 | :--- | :--- | :--- |
@@ -64,10 +64,23 @@
 
 Additional canonical figures from the offline report: [Matched-Byte Compression Regimes (`fig3`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig3_ga_compression_benchmarks.png) and [Internuclear Dynamics & `CauchyManifoldPoint64` Resonances (`fig5`)](https://raw.githubusercontent.com/versorc/versorc-math/main/examples/plots/v0_2_5/fig5_internuclear_dynamics.png).
 
-### Foundation Architecture Summary (`v0.2.1` - `v0.2.2`, Technical Text Reference)
+### Unreleased on `main` (Post-`v0.2.5`)
 
-- **1. Mathematical Milestones:** Complete 15-operator Clifford GA hierarchy across `Cl(2,0)`, `Cl(3,0)`, `Cl*(3,0,1)` PGA, `Cl(4,1)` CGA (`f32` + `f64`), `Cl(1,3)` STA/Lounesto spinors, `PoincarePoint`/`PoincarePoint64` hyperbolic gyrovector geometry, `E8`/`A3` lattices, `Cl3Rotor` trig-free basis, and `O(N)` BCSR SP2 spectral purification (`11.10x` vs `faer` at `4,506` orbitals).
-- **2. Hardware Orchestration:** Cache-line aligned `#[repr(C, align(64))]` SoA kernels (`VrcLine64`, `VrcBlock64`, `VrcQuire64` 448-bit super-accumulator) with runtime AVX2/FMA `*_auto` dispatch and 14 single-source Slang AOT compute shaders compiled ahead-of-time to Vulkan SPIR-V 1.3, CUDA PTX (`SM 7.5+`), and NVRTC fallback (`ComputeBackendKind::CpuFallback` when no GPU is present).
+Not yet published to `crates.io` or `PyPI`. See [explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md](https://github.com/versorc/versorc-math/blob/main/explanations/11_two_horizon_roadmap_and_e8_spectral_findings.md) for verified silicon benchmarks and the two-horizon roadmap:
+
+| Capability | Rust / Python API | Verified Highlight |
+| :--- | :--- | :--- |
+| **Orthogonal Procrustes (`O(d)` / `SO(d)` / rectangular)** | `latent_geometry::orthogonal_procrustes`, `_from_cross_cov`, `.to_householder_chain()` | Pure-Rust `f64` Jacobi SVD matching `nalgebra` / `scipy.linalg.orthogonal_procrustes` (`< 1e-10`) |
+| **Coverage-Guarded Affine Ridge Aligner** | `latent_geometry::affine_ridge_align` | Centered `f64` Cholesky Ridge (`W, b`) with Mahalanobis² coverage audit and automatic fallback to `orthogonal_procrustes` (`ood_coverage_exceeded` / `ill_conditioned`) |
+| **Deployable Spectral Fields & Geometry Gate** | `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` | Truncated Walsh-Hadamard / 2D DCT-II compressors with linear, polar (antiparallel-safe), and Poincaré geodesic interpolation gated by `delta_rel < 0.25` |
+| **Exact `VrcQuire64` Isometry Error** | `latent_geometry::pairwise_isometry_error_exact`, `_with_base_exp` | Auto-scaled 448-bit Frobenius distance distortion `||D_orig - D_desp||_F / ||D_orig||_F` with checked `meta` flags |
+| **Slang AOT Kernel #15 (`spectral_align_batch`)** | `dispatch_spectral_align_batch` (`*_device`) | `walsh_deploy`, `dct2_deploy`, `procrustes_apply`, and `isometry_partials` across CPU / Vulkan / CUDA (`9/9` GPU universal parity tests) |
+| **`E8-DP4A` AVX2+FMA+F16C + Symmetric 2-Bit** | `quantization::e8_dp4a::matvec_e8_prepared_avx2_fma_f16c` | **`4.35×` CPU speedup** on `7168×2048` (`5.3555 → 1.2325 ms`, `10.0 GB/s`); removed single-coset `D_8 + 1/2` parity restriction (`{-3,-1,+1,+3}` zero-LUT DP4A, **`-6.55%` MSE** and **`-0.074 KL`** across 20 stacked Granite-1B layers) |
+
+### Foundation Architecture Summary (`v0.2.1` - `v0.2.5`, Technical Text Reference)
+
+- **1. Algebraic & Spectral Scope:** Complete 15-operator Clifford GA hierarchy across `Cl(2,0)`, `Cl(3,0)`, `Cl*(3,0,1)` PGA, `Cl(4,1)` CGA (`f32` + `f64`), `Cl(1,3)` STA/Lounesto spinors, `PoincarePoint`/`PoincarePoint64` hyperbolic gyrovector geometry, `E8`/`A3` lattices, `Cl3Rotor` trig-free basis, `O(N)` BCSR SP2 spectral purification (`11.10x` vs `faer` at `4,506` orbitals), and `spectral_field` / `latent_geometry` alignment primitives.
+- **2. Hardware Orchestration:** Cache-line aligned `#[repr(C, align(64))]` SoA kernels (`VrcLine64`, `VrcBlock64`, `VrcQuire64` 448-bit super-accumulator) with runtime AVX2/FMA `*_auto` dispatch (including 4-row `E8-DP4A` AVX2+FMA+F16C) and 15 single-source Slang AOT compute shaders compiled ahead-of-time to Vulkan SPIR-V 1.3, CUDA PTX (`SM 7.5+`), and NVRTC fallback (`ComputeBackendKind::CpuFallback` when no GPU is present).
 - **3. Empirical Verification:** Audited against 256-bit `dashu-float` reference oracles (`--features audit`), `faer` symmetric EVD, `glam`/`nalgebra`/`wide` baselines, and `proptest` fuzz suites. *Archived `v0.2.1` overview diagrams are preserved separately in [`examples/plots/`](https://github.com/versorc/versorc-math/blob/main/explanations/README.md#4-reports--archived-architecture-diagrams).*
 
 Reproduce the core verification pillars locally in under 5 seconds (zero GPU or external data required):
@@ -294,9 +307,9 @@ versorc-math = "0.2.5"
 # Optional features: "gpu-universal", "vulkan", "cuda", "python", "bytemuck", "serde", "audit"
 ```
 
-### 2. Python Package (`PyPI`, 42 Exported Symbols)
+### 2. Python Package (`PyPI`, 43 Exported Symbols on `main`)
 
-See the dedicated Python guide, 42-symbol API table, 10 copy-paste recipes (including `stat_manifold`, `manifold_grid`, `latent_geometry`, and `workflows`), and conventions in [README_PYPI.md](https://github.com/versorc/versorc-math/blob/main/README_PYPI.md) ([PyPI](https://pypi.org/project/versorc-math/)).
+See the dedicated Python guide, API table, 10 copy-paste recipes (including `stat_manifold`, `manifold_grid`, `latent_geometry`, and `workflows`), and conventions in [README_PYPI.md](https://github.com/versorc/versorc-math/blob/main/README_PYPI.md) ([PyPI](https://pypi.org/project/versorc-math/)).
 
 ```bash
 pip install versorc-math
@@ -447,7 +460,7 @@ Because $\mathbf{H}_D \mathbf{H}_D^T = \mathbf{I}$, inner products are strictly 
 | Primitive | Module | Layout / Footprint | Mathematical Kernel & Use Case |
 | :--- | :--- | :---: | :--- |
 | **`Clifford4Dp4aPair128`** | `quantization::clifford_4bit_dp4a` | `68 B / 128w` (`4.25 bpw`) | Symmetric INT4 with FWHT rotation + `PreparedClifford4Input` for HW INT8 `DP4A` / AVX2 |
-| **`E8Dp4aPair128`** | `quantization::e8_dp4a` | `36 B / 128w` (`2.25 bpw`) | Conway–Sloane shifted $E_8$ lattice (`{-3,-1,+1,+3}`) with zero-LUT SWAR unpack; shares `PreparedClifford4Input` (`-47.1%` footprint vs Clifford4) |
+| **`E8Dp4aPair128`** | `quantization::e8_dp4a` | `36 B / 128w` (`2.25 bpw`) | Symmetric 2-bit `{-3,-1,+1,+3}` zero-LUT SWAR DP4A layout + 4-row AVX2+FMA+F16C (`4.35×` CPU vs scalar); shares `PreparedClifford4Input` (`-47.1%` vs Clifford4) |
 | **`KvQ8Block64`** | `quantization::turboquant` | `68 B / 64e` (`8.50 bpw`) | Zero-padding symmetric `Q8_0` KV-cache block (`cos > 0.9999`, `-46.9%` vs FP16) |
 | **`TurboQuantBlock64`** | `quantization::turboquant` | `36 B / 64e` (`4.50 bpw`) | 64-pt FWHT + 3-bit Lloyd–Max + 1-bit QJL residual (`-71.9%` vs FP16; operates directly in rotated attention space via $\mathbf{H}^T\mathbf{H}=\mathbf{I}$) |
 | **`PlanarSpinorBank::from_rope_yarn`** | `versor::planar_bank` | Even `rotary_dim` | YaRN NTK-by-parts frequency scaling (`apply_in_place_partial_neox`) for extended-context transformers |
@@ -474,7 +487,7 @@ cargo test --release --test test_quantization_static_benchmark -- --nocapture
 
 ## Universal GPU Compute Shaders (`Slang AOT`: CUDA + Vulkan + CPU Fallback)
 
-`versorc-math` maintains all 14 compute kernels as single-source Slang modules under `shaders/slang/`, compiled ahead-of-time via `shaders/slang/compile_all.sh` and embedded directly in Rust with `include_bytes!` / `include_str!` (zero `libslang.so` runtime dependency; legacy `.comp`/`.glsl` sources are archived in `shaders/legacy_glsl/`):
+`versorc-math` maintains all 15 compute kernels as single-source Slang modules under `shaders/slang/`, compiled ahead-of-time via `shaders/slang/compile_all.sh` and embedded directly in Rust with `include_bytes!` / `include_str!` (zero `libslang.so` runtime dependency; legacy `.comp`/`.glsl` sources are archived in `shaders/legacy_glsl/`):
 
 - **SPIR-V 1.3 (`shaders/*.spv`, validated against Vulkan 1.1):** Vulkan 1.1+ capable discrete and integrated GPUs on Linux and Windows, and macOS via MoltenVK (`VK_KHR_portability_enumeration` / `VK_KHR_portability_subset` enabled dynamically when advertised).
 - **CUDA PTX (`shaders/ptx/*.ptx`) + NVRTC fallback (`shaders/ptx/*.kernel.cu` + `slang_cuda_prelude.cuh`):** CUDA-capable GPUs (SM 7.5+) via `cudarc` `dynamic-loading`, with `SmartCudaBuffer` adaptive memory management and automatic NVRTC compilation when a host CUDA driver is older than the embedded PTX version.
@@ -486,7 +499,7 @@ Embedded kernels:
 - `ga_cl3_batch`, `cl2_batch`, `poincare_mobius_batch`: Batched $\mathcal{Cl}(3,0)$ (`0..=12`), planar $\mathcal{Cl}(2,0)$ (`0..=4`), and Poincaré ball Möbius / geodesic ops (`0..=5`).
 - `quat_batch`, `sta_batch`, `quant_lattice_batch`: Batched Quaternion/DualQuaternion transforms, Spacetime Algebra $\mathcal{Cl}(1,3)$ Minkowski intervals & Dirac bilinear covariants, Conway–Sloane $E_8$/$D_8$ lattice projections, and 8-pt FWHT.
 - `rope`, `silu_mul`, `rmsnorm`, `vec_add`: Transformer primitive kernels.
-- `manifold_grid_batch`, `stat_latent_batch`: NaN-masked 2D curvature / pullback / spectral conditioning (`0..=2`), Gaussian & Cauchy Fisher-Rao pairs (`0..=1`), and pairwise Euclidean L2 matrices (`2`).
+- `manifold_grid_batch`, `stat_latent_batch`, `spectral_align_batch`: NaN-masked 2D curvature / pullback / spectral conditioning (`0..=2`), Gaussian & Cauchy Fisher-Rao pairs (`0..=1`), pairwise Euclidean L2 matrices (`2`), and deployable Walsh/DCT spectral fields + Procrustes apply + isometry partials (`0..=3`).
 
 ### Measured CPU vs. GPU vs. Industrial Reference (`numpy.float64`, v0.2.2)
 
@@ -590,7 +603,7 @@ To maintain strict scientific transparency, `versorc-math` distinguishes explici
 - **Finite-Temperature / Metallic `sp2` Solver ($\Delta_{\text{HL}} = 0$):** Zero-gap / fractional-occupation metallic systems cleanly return `converged = false` for dense EVD fallback; finite-temperature Fermi–Dirac / TRS4 purification is not yet implemented.
 - **Full-Scale Real LLM Checkpoint Perplexity:** Standalone tests cover adversarial mathematical distributions, post-`softmax` attention KL, and 32-layer synthetic residual stacks, but not end-to-end WikiText/MMLU perplexity on multi-billion-parameter pretrained checkpoints (validated in downstream LLM runtimes).
 - **Direct VRAM-to-Display Interop:** Interoperability between `DeviceBufferF32` and OpenGL/VTK/PyVista vertex buffers is excluded to keep zero mandatory runtime dependencies; use `.download()` for visualization.
-- **Headless GPU Execution in CI:** GitHub Actions validates all 14 Slang AOT kernel sets (SPIR-V via `spirv-val`, PTX, and NVRTC fallback files), runs `clippy` and `--no-run` builds for `vulkan`, `cuda`, `gpu-universal`, and `python,gpu-universal`, and cross-checks `gpu-universal` compilation on `macos-15` and `windows-latest`; live Vulkan/CUDA numerical parity runs locally on GPU hardware (software Vulkan CI via Mesa Lavapipe is planned).
+- **Headless GPU Execution in CI:** GitHub Actions validates all 15 Slang AOT kernel sets (SPIR-V via `spirv-val`, PTX, and NVRTC fallback files), runs `clippy` and `--no-run` builds for `vulkan`, `cuda`, `gpu-universal`, and `python,gpu-universal`, and cross-checks `gpu-universal` compilation on `macos-15` and `windows-latest`; live Vulkan/CUDA numerical parity runs locally on GPU hardware (software Vulkan CI via Mesa Lavapipe is planned).
 
 ---
 

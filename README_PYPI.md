@@ -27,7 +27,7 @@
 [![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
 [![GPU: CUDA & Vulkan Slang AOT](https://img.shields.io/badge/Compute-CUDA%20%7C%20Vulkan%20(Slang%20AOT)-green.svg)](https://github.com/versorc/versorc-math)
 
-**Fast Rust-backed geometric algebra, exact 448-bit reductions, statistical manifolds, 0D grid topology, and universal CUDA/Vulkan compute in Python — zero mandatory dependencies.** Ships zero-copy PEP 3118 buffers, PEP 561 `.pyi` stubs, 14 Slang AOT shaders, and the built-in `versorc-math` CLI.
+**Fast Rust-backed geometric algebra, exact 448-bit reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and universal CUDA/Vulkan compute in Python — zero mandatory dependencies.** Ships zero-copy PEP 3118 buffers, PEP 561 `.pyi` stubs, 15 Slang AOT shaders, and the built-in `versorc-math` CLI.
 
 | Practical Use Case (Available Today) | Quick Entry Point | What It Returns |
 | :--- | :--- | :--- |
@@ -58,7 +58,7 @@ Full offline HTML report (`fig1`..`fig7`, audits, and all GPU tables): [docs/rep
 `versorc-math` exposes a Rust-backed geometric algebra, fixed-point, quantum-chemistry, statistical-manifold, and GPU compute core directly to Python (`>=3.9`) without bundling NumPy, PyTorch, or visualization frameworks:
 
 - **Zero-copy interoperability:** Contiguous `VersorBufferF32` / `VersorBufferF64` / `VersorBufferI32` views implement PEP 3118 (`memoryview` and `numpy.asarray(...)` without copies), while CUDA-resident `DeviceBufferF32` handles expose `__cuda_array_interface__`.
-- **Safe universal GPU dispatch:** All 14 Slang AOT kernels run via `UniversalComputeContext` (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using dynamic loading; missing GPU drivers emit a `UserWarning` and fall back cleanly (or raise `RuntimeError` with `strict=True`).
+- **Safe universal GPU dispatch:** All 15 Slang AOT kernels run via `UniversalComputeContext` (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using dynamic loading; missing GPU drivers emit a `UserWarning` and fall back cleanly (or raise `RuntimeError` with `strict=True`).
 - **Audited `v0.2.5` analysis stack:** `stat_manifold`, `manifold_grid`, and `latent_geometry` require strict C-contiguous PEP 3118 buffers (rejecting strided/Fortran views with `ValueError`), raise `QuirePrecisionError` by default (`on_quire_issue="raise" | "report"`), and compose with `versorc_math.workflows` (schema-validated study runner with lazy NumPy import).
 - **Built-in discovery & verification:** Use `versorc_math.catalog()` to inspect every module and `versorc_math.audit.run_gpu_audit(...)` to execute the 76-case default audit suite (60 domain oracles, 12 seeded fuzz checks, 4 contract checks).
 
@@ -75,7 +75,7 @@ pip install "versorc-math[interop]"
 
 Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIMD`) using safe dynamic loading (`libcuda.so` / `libvulkan.so.1`). Missing GPU drivers never panic; `UniversalComputeContext.init("auto")` emits a `UserWarning` and falls back to `CPU-SIMD` (pass `strict=True` to raise `RuntimeError` instead).
 
-## Exported API (`42` Root Symbols in `versorc_math.__all__`)
+## Exported API (`43` Root Symbols in `versorc_math.__all__` on `main`)
 
 | Domain | Exported Symbols | Execution Backend (`v0.2.5`) |
 | :--- | :--- | :--- |
@@ -85,7 +85,7 @@ Prebuilt wheels bundle the universal GPU backend (`CUDA` -> `Vulkan` -> `CPU-SIM
 | **Spacetime & Hyperbolic** | `StaVector`, `StaSpinor`, `PoincarePoint`, `PoincarePoint64`, `CayleyKleinSpace` | CPU (`dispatch_sta_batch`, `dispatch_poincare_*` on GPU/CPU) |
 | **Quantization, Lattices & DOP** | `DyadicWalshVersor`, `Clifford3BitTensor`, `VrcLine64`, `VrcQuire64`, `get_e8_roots`, `project_to_e8`, `project_to_d8`, `get_lloyd_max_3bit_centroids`, `fwht` | CPU (`dispatch_quant_lattice_batch` for E8/D8/FWHT8 on GPU/CPU) |
 | **Quantum Chemistry & Sparse** | `Cl3Rotor`, `solve_sp2_dense` | CPU (branchless `f64` rotor / parallel BCSR SP2) |
-| **Statistical Manifolds & Workflows** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `workflows`, `VersorBufferF64`, `QuirePrecisionError` | CPU (`f64`/`f32`, strict C-contiguous zero-copy PEP 3118; lazy NumPy in `workflows`) |
+| **Statistical Manifolds & Workflows** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field` *(unreleased on `main`)*, `workflows`, `VersorBufferF64`, `QuirePrecisionError` | CPU (`f64`/`f32`, strict C-contiguous zero-copy PEP 3118) + `dispatch_spectral_align_batch` on GPU/CPU |
 | **Buffers, Viz, Catalog & Audit** | `VersorBufferF32`, `VersorBufferI32`, `DeviceBufferF32`, `ganja`, `catalog`, `audit` | PEP 3118 zero-copy / persistent CUDA & Vulkan VRAM / 76-case audit |
 | **Universal GPU / CPU Dispatch** | `UniversalComputeContext` (alias: `GpuComputeContext`) | **CUDA (PTX/NVRTC) / Vulkan (SPIR-V) / CPU-SIMD** |
 
@@ -300,6 +300,13 @@ versorc-math representations embeddings.npz --layers-key embeddings_lnd --backen
 versorc-math precondition --distribution dirac --dim 768 --out precond_report.json
 versorc-math audit --backends available
 ```
+
+### Unreleased Additions on `main` (Post-`v0.2.5`)
+
+- `latent_geometry.orthogonal_procrustes` / `orthogonal_procrustes_from_cross_cov` (`O(d)` / `SO(d)` / rectangular Jacobi SVD).
+- `latent_geometry.affine_ridge_align(a, b, lam=1e-2, eval_a=None, max_mahalanobis_ratio=3.0, procrustes_fallback=True)` (centered `f64` Cholesky Ridge with Mahalanobis² OOD coverage guard and automatic Procrustes fallback).
+- `latent_geometry.pairwise_isometry_error_exact` / `_with_base_exp` (448-bit `VrcQuire64` Frobenius distortion).
+- `spectral_field` submodule: `WalshSpectralField64`, `DctSpectralField2D`, `select_interp_mode(delta_rel, threshold=0.25)`, and GPU kernel #15 (`dispatch_spectral_align_batch` / `*_device`).
 
 ## Common Conventions & Pitfalls
 

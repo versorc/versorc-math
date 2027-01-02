@@ -28,13 +28,13 @@
 [![Release](https://img.shields.io/github/v/release/versorc/versorc-math?color=brightgreen&label=release)](https://github.com/versorc/versorc-math/releases)
 [![GPU: CUDA & Vulkan Slang AOT](https://img.shields.io/badge/Compute-CUDA%20%7C%20Vulkan%20(Slang%20AOT)-green.svg)](https://github.com/versorc/versorc-math)
 
-**Pure-Rust geometric algebra, exact reductions, statistical manifolds, 0D grid topology, and opt-in GPU compute — with zero required runtime dependencies.** Embed `Cl(p,q,r)`, 64-byte DOP kernels (`VrcLine64` / `VrcBlock64` / `VrcQuire64`), `O(N)` BCSR SP2, `stat_manifold`, `manifold_grid`, `latent_geometry`, and 14 Slang AOT shaders (`Vulkan SPIR-V 1.3`, `CUDA PTX/NVRTC`, `CPU SIMD`) directly into Rust systems.
+**Pure-Rust geometric algebra, exact reductions, statistical manifolds, 0D grid topology, deployable spectral fields, and opt-in GPU compute — with zero required runtime dependencies.** Embed `Cl(p,q,r)`, 64-byte DOP kernels (`VrcLine64` / `VrcBlock64` / `VrcQuire64`), `O(N)` BCSR SP2, `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field`, and 15 Slang AOT shaders (`Vulkan SPIR-V 1.3`, `CUDA PTX/NVRTC`, `CPU SIMD`) directly into Rust systems.
 
 | Built Today (`v0.2.5`) | Entry Modules | Practical Problem Solved |
 | :--- | :--- | :--- |
 | **Geometric & DOP Kernels** | `Cl3`, `PgaMotor`, `CgaSphere64`, `Cl3Rotor`, `VrcLine64`, `VrcQuire64` | Cache-line aligned rotations, inversions, and cancellation-free 448-bit reductions |
 | **Quantum Chemistry & Quantization** | `sp2`, `E8Dp4aPair128`, `Clifford4Dp4aPair128`, `TurboQuantBlock64`, `DyadicWalshVersor` | `O(N)` gapped spectral purification and low-bit outlier-smeared representations |
-| **Manifolds, Topology & GPU** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `UniversalComputeContext` | Fisher-Rao regime shifts, 2D `K`/`H` + `cond(g)` + 0D persistence, spectral rank, unbiased CKA, and 14 Slang AOT kernels |
+| **Manifolds, Topology & GPU** | `stat_manifold`, `manifold_grid`, `latent_geometry`, `spectral_field`, `UniversalComputeContext` | Fisher-Rao regime shifts, 2D `K`/`H` + `cond(g)` + 0D persistence, spectral rank, unbiased CKA, alignment, deployable fields, and 15 Slang AOT kernels |
 
 ## `v0.2.5` GPU Speed, Precision & Visual Report
 
@@ -74,7 +74,7 @@ versorc-math = "0.2.5"
 | Feature | Optional Crates | Capability |
 | :--- | :--- | :--- |
 | *(default)* | none | Pure-Rust CPU + AVX2/FMA (`*_auto`): `Cl3`, `Cl2`, `PgaMotor`, `Cga*`, `CgaSphere64`, `Sta*`, `PoincarePoint`, `PoincarePoint64`, `CayleyKleinSpace`, `Cl3Rotor`, `VrcLine64`/`Block64`/`Quire64`, `sp2`, quantization, `E8`/`A3` lattices, `stat_manifold`, `manifold_grid`, `latent_geometry` |
-| `vulkan` | `ash`, `bytemuck` | Embedded Slang AOT SPIR-V 1.3+ shaders (14 kernels), `GpuComputeContext`, persistent `VulkanRawBuffer` (`DEVICE_LOCAL` / UMA) with command-buffer batching |
+| `vulkan` | `ash`, `bytemuck` | Embedded Slang AOT SPIR-V 1.3+ shaders (15 kernels), `GpuComputeContext`, persistent `VulkanRawBuffer` (`DEVICE_LOCAL` / UMA) with command-buffer batching |
 | `cuda` | `cudarc`, `bytemuck` | Embedded Slang AOT PTX + NVRTC fallback, `SmartCudaBuffer`, pinned async DMA, cuBLAS `f64` |
 | `gpu-universal` | `vulkan`, `cuda` | Unified `UniversalComputeContext` (auto-selects CUDA -> Vulkan -> CPU-SIMD) |
 | `bytemuck` | `bytemuck` | Zero-copy `Pod` / `Zeroable` casts on push-constant and buffer types |
@@ -89,7 +89,15 @@ versorc-math = "0.2.5"
 | `stat_manifold` | `exact_moments_auto_scaled`, `GaussianManifoldPoint64`, `FisherTrajectory64`, `CauchyManifoldPoint64`, `ExponentialManifold1D`, `DiagGaussianManifold64`, `product_manifold_distance` | Exact power-of-two prescaled `VrcQuire64` moments, Fisher-Rao distances on `H^2` (`sqrt(2) * d_{B^2}` for Gaussians, `1/sqrt(2) * d_{B^2}` for Cauchy), disjoint changepoints, checked boundary constructors |
 | `manifold_grid` | `ManifoldGrid2D`, `pullback_metric_2d`, `betti0_curve_1d`, `persistence_0d_sublevel/superlevel`, `condition_numbers`, `regularized_inverse`, `FlowTermination`, `GridDerivatives2D` | NaN-masked finite differences with `is_interior_stencil`, Monge-patch `K` / `H`, induced metric `g_ij = d_i x . d_j x`, spectral conditioning `cond(g)` & ridge inverse, Elder-rule 0D persistence (4/8-conn), 1D Betti-0 curves, steepest-descent paths with explicit termination status, 8-neighbor basins |
 | `latent_geometry` | `effective_rank_from_activations`, `fast_spectral_ranks`, `linear_cka_unbiased`, `bures_wasserstein_distance_sq`, `rate_distortion_profile`, `intrinsic_dim_twonn`, `analyze_layer_attractors`, `gromov_delta_hyperbolicity` | Scale-invariant covariance effective rank (exact Jacobi `min(N, D) <= 256`, Randomized SVD above), unbiased `HSIC_1` CKA, PSD-checked Bures-Wasserstein, GA codec rate-distortion curves, TwoNN with duplicate filtering, 6 layer attractor invariants |
-| `gpu` (Slang AOT) | `dispatch_manifold_grid_batch`, `dispatch_stat_latent_batch` (plus `*_device` persistent VRAM ops) | Two new single-source Slang AOT kernels (`14` total): NaN-masked 2D curvature/pullback/spectral conditioning and Gaussian/Cauchy Fisher-Rao pairs + pairwise Euclidean L2 (`<= 1.25e-6` max rel err vs `f64`) |
+| `gpu` (Slang AOT) | `dispatch_manifold_grid_batch`, `dispatch_stat_latent_batch`, `dispatch_spectral_align_batch` (plus `*_device` persistent VRAM ops) | Single-source Slang AOT kernels (`15` total): 2D curvature/pullback/spectral conditioning, Fisher-Rao + pairwise L2, and deployable spectral fields / Procrustes / isometry partials |
+
+### Unreleased on `main` (Post-`v0.2.5`)
+
+- `latent_geometry::{orthogonal_procrustes, orthogonal_procrustes_from_cross_cov}` (`O(d)` / `SO(d)` / rectangular Jacobi SVD + `.to_householder_chain()`).
+- `latent_geometry::affine_ridge_align` (centered `f64` Cholesky Ridge aligner with Mahalanobis² coverage guard and automatic `orthogonal_procrustes` fallback).
+- `latent_geometry::{pairwise_isometry_error_exact, pairwise_isometry_error_with_base_exp}` (448-bit `VrcQuire64` Frobenius distortion with checked `meta` flags).
+- `spectral_field::{WalshSpectralField64, DctSpectralField2D, select_interp_mode}` (truncated deployable fields with `delta_rel < 0.25` geometry gate and antiparallel safeguard).
+- `quantization::e8_dp4a`: 4-row AVX2+FMA+F16C `matvec_e8_prepared_avx2_fma_f16c` (`4.35×` CPU speedup on `7168×2048`) and unconstrained symmetric 2-bit `{-3, -1, +1, +3}` quantization (`-6.55%` MSE vs prior single-coset `D_8 + 1/2`).
 | `VrcQuire64` & `PoincarePoint64` | `dot_f32_exact_checked`, `sum_f64_exact_checked`, `exp_map`, `log_map`, `geodesic_arc`, `karcher_mean_with_report` | Non-silent `(f64, u8)` Quire status reporting and arbitrary-base-point Riemannian exp/log maps with Karcher convergence diagnostics |
 
 ## Quickstart Recipes

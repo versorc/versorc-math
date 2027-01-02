@@ -90,3 +90,15 @@ matvec_clifford_3bit_auto(
     &versor,
 );
 ```
+
+---
+
+## 5. `E8-DP4A` 4-Row AVX2 + FMA + F16C Kernel (`fa0d871`)
+
+Commit `fa0d871` added vectorized CPU kernels (`dot_e8_group64_avx2`, `dot_row_e8_prepared_avx2`, and 4-row register-blocked `matvec_e8_prepared_avx2_fma_f16c`) in [`src/quantization/e8_dp4a.rs`](../src/quantization/e8_dp4a.rs) using `_mm256_maddubs_epi16` on unsigned 2-bit codes $u \in \{0, 1, 2, 3\}$ with `3 * (q8_sum_x8 >> 3)` bias subtraction, `vcvtph2ps`, and software prefetching at 4 pairs.
+
+- **Measured CPU Tier-2 gain** (`7168 × 2048` SwiGLU expert, `11.81 MiB` in `E8-DP4A`, persistent 8-thread pool, `AMD Ryzen 7 6800H`):
+  - Full `E8-DP4A`: `5.3555 ms` (`2.3 GB/s` scalar) → **`1.2325 ms` (`10.0 GB/s`, `4.35×` speedup)**, overtaking CPU `C4-DP4A` (`1.5457 ms`, `15.1 GB/s`).
+  - `LowRank-E8(k=512)`: `2.3894 ms` → **`0.7739 ms` (`3.09×` speedup)**.
+- **Parity:** `test_e8_dp4a_avx2_matches_scalar_reference` passes (`28/28` crate unit tests), and cross-device parity against Vulkan iGPU and CUDA dGPU holds at `max_abs = 2.98e-8` (`Q8PACK max_scale_err = 0.00e0`, `max_i8_diff = 0`).
+- **Release status:** Committed locally on `main @ fa0d871` (pending push and `crates.io` release alongside the short-term single-coset parity audit in [Chapter 11](11_two_horizon_roadmap_and_e8_spectral_findings.md)).

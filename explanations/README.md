@@ -32,7 +32,8 @@ explanations/
 ├── 07_specialized_hardware_kernels_and_design.md             # AVX2/AVX-512 vpermps Streaming and Vulkan Compute Shaders
 ├── 08_canonical_literature_and_theoretical_foundations.md    # Exhaustive Academic Bibliography, Theorems & Primary Sources
 ├── 09_mopac_rs_versor_crossover.md                           # Cl(3,0) Rotor Basis Crossover with MOPAC-RS & Fortran Benchmarks
-└── 10_hyperbolic_sp2_mvp.md                                  # Hyperbolic Pruning Negative Result & O(N) BCSR SP2 Solver Promotion
+├── 10_hyperbolic_sp2_mvp.md                                  # Hyperbolic Pruning Negative Result & O(N) BCSR SP2 Solver Promotion
+└── 11_two_horizon_roadmap_and_e8_spectral_findings.md        # Two-Horizon Roadmap, E8-DP4A Coset Audit & 12M Distillation Evidence
 ```
 
 ---
@@ -74,7 +75,7 @@ versorc-math/
 │   │   ├── clifford_3bit.rs     # Cache-line aligned 3-bit Lloyd-Max (4.00 bpw)
 │   │   ├── clifford_3bit_g64.rs # Group-64 bit-planar 3-bit codec (3.25 bpw)
 │   │   ├── clifford_4bit_dp4a.rs # Symmetric INT4 DP4A codec (4.25 bpw) + PreparedClifford4Input
-│   │   ├── e8_dp4a.rs           # Conway-Sloane shifted E8 DP4A codec (2.25 bpw)
+│   │   ├── e8_dp4a.rs           # Shifted D8+1/2 DP4A codec (2.25 bpw) + 4-row AVX2/FMA/F16C kernel (coset audit in Ch. 11)
 │   │   └── turboquant.rs        # TurboQuantBlock32/64 (4.50 bpw) & KvQ8Block64 (8.50 bpw)
 │   ├── sp2/
 │   │   ├── mod.rs           # Reexports for O(N) block-sparse Niklasson SP2
@@ -82,7 +83,8 @@ versorc-math/
 │   │   └── sp2.rs           # Gershgorin spectral rescaling & dynamic norm-pruning SP2
 │   ├── stat_manifold.rs     # Fisher-Rao Gaussian/Cauchy/Exponential/Diag manifolds & Quire moments
 │   ├── manifold_grid.rs     # NaN-masked 2D discrete derivatives, curvature, pullback metric & basins
-│   ├── latent_geometry.rs   # Spectral rank (Jacobi/RSVD), unbiased CKA, BW, TwoNN & layer attractors
+│   ├── latent_geometry.rs   # Spectral rank (Jacobi/RSVD), unbiased CKA, BW, TwoNN, attractors, Procrustes & Quire isometry
+│   ├── spectral_field.rs    # WalshSpectralField64, DctSpectralField2D & select_interp_mode (delta_rel < 0.25)
 │   ├── reduction/
 │   │   ├── mod.rs
 │   │   └── cartan_dieudonne.rs # Orthogonal matrix factorizer into 1-versors
@@ -90,10 +92,10 @@ versorc-math/
 │   │   ├── mod.rs           # Vulkan compute engine & persistent VulkanRawBuffer batching
 │   │   ├── shaders.rs       # Embedded Slang AOT SPIR-V, CUDA PTX, NVRTC kernels & push constants
 │   │   └── universal.rs     # UniversalComputeContext (CUDA -> Vulkan -> CPU-SIMD fallback)
-│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings (42 exported symbols)
+│   ├── python/              # Optional PyO3 zero-copy PEP 3118 bindings (43 exported root symbols)
 │   ├── serde_interop.rs     # Optional serde JSON null <-> f32::NAN helpers
 │   └── audit/               # Optional 256-bit oracle, Cl3Rotor, Poincare & GPU audit suite
-├── shaders/                 # 14 Slang AOT kernels: slang/, SPIR-V 1.3 (*.spv), ptx/ (PTX + NVRTC)
+├── shaders/                 # 16 Slang sources (incl. versorc_ga.slang + spectral_align_batch.slang), SPIR-V 1.3 & CUDA PTX/NVRTC
 ├── benches/                 # Criterion & hardware benchmarks (7 suites: CPU, Vulkan, SP2 scaling)
 └── tests/                   # Integration test battery (35 ground-truth, GPU & regression suites)
 ```
